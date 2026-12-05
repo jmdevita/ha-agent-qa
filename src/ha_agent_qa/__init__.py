@@ -3,4 +3,4 @@
 from .plugin import Plugin, check, tool
 
 __all__ = ["Plugin", "check", "tool"]
-__version__ = "0.1.3"
+__version__ = "0.1.4"
