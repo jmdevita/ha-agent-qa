@@ -206,10 +206,18 @@ By default the container's clock zone is set far from HA's zone (`Pacific/Honolu
 
 Setup in the integration's repo:
 
-1. Create a GitHub Environment named `agent-qa` and give it required reviewers. This approval is the only gate, so the environment must not be left without reviewers.
-2. In that environment (not at repo level, so they are released only after an approval), add the secrets `AGENT_BASE_URL` (the model's public OpenAI-compatible URL) and `AGENT_API_KEY`, and the variable `AGENT_MODEL`.
-3. Allow the trigger. GitHub blocks `pull_request_target` in public repos by default, so add an Actions policy for the repo that explicitly allows it (see GitHub's "Governing execution of GitHub Actions workflows").
+1. Create a GitHub Environment named `agent-qa` and give it required reviewers. This approval is the only gate, so the environment must not be left without reviewers. Limit its deployment branches to the default branch: a `pull_request_target` run is checked against the default branch, so this keeps the secrets away from any other branch's workflow.
+2. In that environment (not at repo level, so they are released only after an approval), add the secrets `AGENT_BASE_URL` (the model's public OpenAI-compatible URL, ending in `/v1`) and `AGENT_API_KEY` (the key alone, without `Bearer`), and the variable `AGENT_MODEL`.
+3. Allow the trigger. GitHub blocks `pull_request_target` in public repos by default. In the repo's Settings > Actions > Policies, choose New policy > Import a ruleset and pick [`github/agent-qa-actions-policy.json`](github/agent-qa-actions-policy.json). It allows `pull_request_target` for `.github/workflows/agent-qa.yml` only and no other event for that workflow.
 4. Add the caller workflow, with a `paths` filter for the integration's folder. Pin it to a release tag or commit of this repo, never a branch, and pass the same value as `core_ref`.
+
+Steps 1 and 2 are one command, run from a checkout of this repo with `gh` logged in as a repo admin. It asks for the secrets without echoing them, and is safe to run again:
+
+```bash
+github/setup-repo.sh OWNER/REPO
+```
+
+GitHub has no API for Actions policies, so step 3 stays a manual import.
 
 How a run starts: every PR that touches the integration, and every push to one, starts a job that stops at "Waiting for review". A reviewer approves it from the PR page to test that commit; until then nothing runs and the job has no access to the model's URL or key. A newer push cancels the older job and waits again, so re-testing a fix is one approval. A job nobody approves stays pending and is marked failed after 30 days; it does not block merging unless you make it a required check. Draft PRs are skipped.
 
