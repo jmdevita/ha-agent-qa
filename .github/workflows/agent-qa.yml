@@ -12,6 +12,13 @@
 #     approval): the secrets AGENT_BASE_URL (the model's OpenAI-compatible URL) and
 #     AGENT_API_KEY, and the variable AGENT_MODEL (or pass the `model` input).
 #
+# Third-party actions are pinned to full commit SHAs. Callers should pin this
+# workflow the same way (a release tag or a commit, not a branch).
+#
+# This is a pull_request_target design that checks out PR code, which GitHub's
+# guidance warns against. It is acceptable only because of the two rules below
+# and the approval gate; read "CI" in the README before changing either.
+#
 # Trust model: e2e/ (qa.toml, the plugin, the fakes) is always taken from the base
 # branch, so code from a PR never runs on the runner, where the model's key is.
 # Only the integration's code comes from the PR, and it runs inside the Home
@@ -34,9 +41,9 @@ on:
         type: string
         default: agent-qa
       core_ref:
-        description: Branch, tag or commit of ha-agent-qa to install
+        description: Tag or commit of ha-agent-qa to install. Use the same one as in the caller's `uses:` line
+        required: true
         type: string
-        default: main
       max_steps:
         type: number
         default: 40
@@ -77,21 +84,25 @@ jobs:
           { jq -r '"# " + .title'  pr.json; echo; jq -r '.body // ""' pr.json; } > brief.md
 
       - name: Check out the base branch (trusted e2e/)
-        uses: actions/checkout@v4
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ steps.pr.outputs.base }}
           path: base
           persist-credentials: false
 
       - name: Check out the pull request (code under test)
-        uses: actions/checkout@v4
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ steps.pr.outputs.head }}
           path: pr
           fetch-depth: 0
           persist-credentials: false
+          # A fork's code, fetched in a job that holds secrets. It is only read for the
+          # diff and mounted read-only into the Home Assistant container; no step here
+          # runs it on the runner. Keep it that way.
+          allow-unsafe-pr-checkout: true
 
-      - uses: astral-sh/setup-uv@v6
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
 
       - name: Install ha-agent-qa
         env:
@@ -138,7 +149,7 @@ jobs:
 
       - name: Upload the run
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: agent-qa-run-${{ inputs.pr_number }}
           path: base/e2e/.qa/runs/

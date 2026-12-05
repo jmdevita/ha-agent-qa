@@ -26,7 +26,9 @@ permissions:
 jobs:
   agent-qa:
     if: ${{ !github.event.pull_request.draft }}
-    uses: jmdevita/ha-agent-qa/.github/workflows/agent-qa.yml@main
+    # Pinned to a release. A full commit SHA is stricter; use the same value for core_ref.
+    uses: jmdevita/ha-agent-qa/.github/workflows/agent-qa.yml@v0.1.0
     with:
       pr_number: ${{ github.event.pull_request.number }}
+      core_ref: v0.1.0
     secrets: inherit

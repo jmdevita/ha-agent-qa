@@ -11,17 +11,17 @@ Each integration repo adds a small `e2e/` folder: a `qa.toml`, a plugin, and its
 In the integration's repo:
 
 ```bash
-uvx --from git+https://github.com/jmdevita/ha-agent-qa ha-agent-qa install-browser   # once
-uvx --from git+https://github.com/jmdevita/ha-agent-qa ha-agent-qa up
-uvx --from git+https://github.com/jmdevita/ha-agent-qa ha-agent-qa bootstrap
+uvx --from git+https://github.com/jmdevita/ha-agent-qa@v0.1.0 ha-agent-qa install-browser   # once
+uvx --from git+https://github.com/jmdevita/ha-agent-qa@v0.1.0 ha-agent-qa up
+uvx --from git+https://github.com/jmdevita/ha-agent-qa@v0.1.0 ha-agent-qa bootstrap
 
 export AGENT_BASE_URL=http://<host>:11434/v1 AGENT_MODEL=<model>
-uvx --from git+https://github.com/jmdevita/ha-agent-qa ha-agent-qa run --brief pr.md
-uvx --from git+https://github.com/jmdevita/ha-agent-qa ha-agent-qa comment e2e/.qa/runs/<timestamp> > comment.md
-uvx --from git+https://github.com/jmdevita/ha-agent-qa ha-agent-qa down
+uvx --from git+https://github.com/jmdevita/ha-agent-qa@v0.1.0 ha-agent-qa run --brief pr.md
+uvx --from git+https://github.com/jmdevita/ha-agent-qa@v0.1.0 ha-agent-qa comment e2e/.qa/runs/<timestamp> > comment.md
+uvx --from git+https://github.com/jmdevita/ha-agent-qa@v0.1.0 ha-agent-qa down
 ```
 
-`uv tool install git+https://github.com/jmdevita/ha-agent-qa` gives you a plain `ha-agent-qa` command instead.
+`uv tool install git+https://github.com/jmdevita/ha-agent-qa@v0.1.0` gives you a plain `ha-agent-qa` command instead.
 
 Needs Docker and uv. Any OpenAI-compatible endpoint works; set `AGENT_API_KEY` if it wants a key and `AGENT_VISION=1` to send screenshots to a vision model.
 
@@ -167,13 +167,22 @@ Setup in the integration's repo:
 
 1. Create a GitHub Environment named `agent-qa` and give it required reviewers. This approval is the only gate, so the environment must not be left without reviewers.
 2. In that environment (not at repo level, so they are released only after an approval), add the secrets `AGENT_BASE_URL` (the model's public OpenAI-compatible URL) and `AGENT_API_KEY`, and the variable `AGENT_MODEL`.
-3. Add the caller workflow, with a `paths` filter for the integration's folder.
+3. Allow the trigger. GitHub blocks `pull_request_target` in public repos by default, so add an Actions policy for the repo that explicitly allows it (see GitHub's "Governing execution of GitHub Actions workflows").
+4. Add the caller workflow, with a `paths` filter for the integration's folder. Pin it to a release tag or commit of this repo, never a branch, and pass the same value as `core_ref`.
 
 How a run starts: every PR that touches the integration, and every push to one, starts a job that stops at "Waiting for review". A reviewer approves it from the PR page to test that commit; until then nothing runs and the job has no access to the model's URL or key. A newer push cancels the older job and waits again, so re-testing a fix is one approval. A job nobody approves stays pending and is marked failed after 30 days; it does not block merging unless you make it a required check. Draft PRs are skipped.
 
 The runner reaches the model over the public internet, so the key is the only thing protecting it. A self-hosted endpoint needs something in front of it that enforces the key (llama-swap has no key check by default: put a reverse proxy that checks the bearer token in front, or use its API-key setting if your version has one). Use a narrowly scoped key, and a spend or rate limit where the provider offers one. The key's value and the endpoint URL are removed from the transcript and the comment.
 
 For a PR from a fork, `e2e/` (qa.toml, the plugin, the fakes) is taken from the base branch (`--repo base`) and only the integration's code from the PR (`--code pr`). The PR's code runs inside the HA container, which cannot reach the model or anything else outside its allowlist; nothing from the PR runs on the runner, where the key is.
+
+**This goes against GitHub's general advice, on purpose.** GitHub's guidance for `pull_request_target` is that PR code is only ever read, never executed, in a job that holds secrets. Here it is executed, but only inside the HA container, because the agent needs the model's key and a running copy of the PR's code at the same time. Three things keep that acceptable, and none of them should be removed alone:
+
+- a reviewer approves each run, and should read the PR's diff first;
+- the PR's code is mounted read-only into a container with no route out, and no step runs it on the runner (the checkout step sets `allow-unsafe-pr-checkout: true` for that reason);
+- the model key is narrowly scoped and limited, so that a container escape would cost little.
+
+Third-party actions in the workflow are pinned to full commit SHAs.
 
 The workflow has not been run on GitHub yet.
 
