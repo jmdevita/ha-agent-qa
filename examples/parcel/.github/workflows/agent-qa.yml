@@ -1,5 +1,8 @@
 # parcel-ha: ask the agent to test a pull request.
 # Runs when a maintainer adds the "agent-qa" label, or by hand for a PR number.
+# While the label is on, each new push re-runs it and updates the same comment,
+# but only on PRs opened by the owner, a member or a collaborator. A PR from an
+# outside contributor runs once per labelling: re-add the label to test again.
 # The job then waits for approval in the "agent-qa" environment, which holds
 # AGENT_BASE_URL and AGENT_API_KEY (secrets) and AGENT_MODEL (variable).
 #
@@ -10,7 +13,7 @@ name: Agent QA
 
 on:
   pull_request_target:
-    types: [labeled]
+    types: [labeled, synchronize]
   workflow_dispatch:
     inputs:
       pr_number:
@@ -24,7 +27,12 @@ permissions:
 
 jobs:
   agent-qa:
-    if: github.event_name == 'workflow_dispatch' || github.event.label.name == 'agent-qa'
+    if: >-
+      github.event_name == 'workflow_dispatch'
+      || (github.event.action == 'labeled' && github.event.label.name == 'agent-qa')
+      || (github.event.action == 'synchronize'
+          && contains(github.event.pull_request.labels.*.name, 'agent-qa')
+          && contains(fromJSON('["OWNER", "MEMBER", "COLLABORATOR"]'), github.event.pull_request.author_association))
     uses: jmdevita/ha-agent-qa/.github/workflows/agent-qa.yml@main
     with:
       pr_number: ${{ github.event.pull_request.number || inputs.pr_number }}

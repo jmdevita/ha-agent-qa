@@ -165,9 +165,11 @@ By default the container's clock zone is set far from HA's zone (`Pacific/Honolu
 
 Setup in the integration's repo:
 
-1. Create a GitHub Environment named `agent-qa` with required reviewers. Every run waits for an approval.
+1. Create a GitHub Environment named `agent-qa`. Required reviewers are optional: with them, every run also waits for an approval before it gets the secrets.
 2. In that environment (not at repo level, so they are released only after an approval), add the secrets `AGENT_BASE_URL` (the model's public OpenAI-compatible URL) and `AGENT_API_KEY`, and the variable `AGENT_MODEL`.
 3. Add the caller workflow and an `agent-qa` label.
+
+Adding the label starts a run. While it stays on, each push to a PR from the owner, a member or a collaborator runs again and updates the same comment; a PR from an outside contributor runs once per labelling.
 
 The runner reaches the model over the public internet, so the key is the only thing protecting it. A self-hosted endpoint needs something in front of it that enforces the key (llama-swap has no key check by default: put a reverse proxy that checks the bearer token in front, or use its API-key setting if your version has one). Use a narrowly scoped key, and a spend or rate limit where the provider offers one. The key's value and the endpoint URL are removed from the transcript and the comment.
 
