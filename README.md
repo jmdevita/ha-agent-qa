@@ -48,7 +48,9 @@ tests/agent-qa/
   ...                whatever those need (fake server, scenarios, briefs)
 ```
 
-[`examples/parcel/`](examples/parcel/) holds these three files and the CI caller for parcel-ha. The fake Parcel server and its scenarios, which `compose.fake.yml` mounts, live in parcel-ha itself.
+[`examples/parcel/`](examples/parcel/) is the full set for parcel-ha: these three files, the fake Parcel server and scenarios that `compose.fake.yml` mounts, and the CI caller.
+
+Step-by-step setup, written for an agent to follow: [docs/adding-to-your-integration.md](docs/adding-to-your-integration.md).
 
 The folder sits under `tests/` because that is where a custom integration's tests usually live. pytest does not collect anything from it: none of its files are named `test_*.py`, and the hyphen keeps it from being imported as a package. If the repo lints `tests/`, exclude `tests/agent-qa/` or the linter will report `ha_agent_qa` as an unresolved import.
 
@@ -204,6 +206,10 @@ The workflow has not been run on GitHub yet.
 - `view_card` expands rows by clicking `[aria-expanded="false"]` inside `card_tag`; cards built differently need their own `@tool`.
 - HA config seeds that already contain users are not supported: onboarding creates the test user.
 - No Alexa Media Player features (CA injection, HTTP/2 push, login relay).
+
+## Credits
+
+The Home Assistant container is started, onboarded and given its access token by [ha-testcontainer](https://github.com/Lint-Free-Technology/ha-testcontainer) (MIT, Lint Free Technology). ha-agent-qa adds the locked-down network, the repo's fake services, the agent, the checks and the PR comment around it. For scripted pytest tests with screenshot comparison, use ha-testcontainer's own pytest plugin; the two work side by side.
 
 ## Development
 
