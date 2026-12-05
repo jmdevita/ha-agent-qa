@@ -119,7 +119,7 @@ def _template(data: dict, checks: list[dict], failed: list[dict], errors: int, n
 
 def build(run: Path, cfg: Config, plugin: Plugin, scrubber: Scrubber, notes: str | None = None, *,
           artifact_url: str | None = None, run_url: str | None = None,
-          screenshot_urls: dict[str, str] | None = None) -> str:
+          screenshot_urls: dict[str, str] | None = None, artifact_name: str | None = None) -> str:
     """``artifact_url`` is where the whole run was uploaded, ``run_url`` the CI
     run, and ``screenshot_urls`` maps a screenshot's file name to where that
     one file was uploaded. A screenshot links to its own URL, else to the
@@ -154,9 +154,14 @@ def build(run: Path, cfg: Config, plugin: Plugin, scrubber: Scrubber, notes: str
     where = f"[the run's artifact]({artifact_url})" if artifact_url else f"the run's artifact (`{run.name}`)"
     if run_url:
         where += f" · [workflow run]({run_url})"
+    download = ""
+    run_id = (run_url or "").rstrip("/").rsplit("/", 1)[-1]
+    if artifact_name and run_id.isdigit():
+        # Without -n, gh tries to unzip every artifact, and the single-screenshot ones are not zips.
+        download = f" With the GitHub CLI: `gh run download {run_id} -n {artifact_name}`."
     out.append("<sub>Written by a model driving a throwaway Home Assistant; check anything failed or not tested "
                f"before acting on it. Screenshots and the full transcript: {where} (signed-in GitHub users "
-               "only).</sub>")
+               f"only).{download}</sub>")
     text = scrubber.public("\n".join(out))
     if len(text) > MAX_CHARS:
         text = text[:MAX_CHARS] + "\n\n…(truncated)\n</details>"

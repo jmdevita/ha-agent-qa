@@ -109,9 +109,10 @@ jobs:
           AGENT_API_KEY: ${{ secrets.AGENT_API_KEY }}
           AGENT_MODEL: ${{ inputs.model || vars.AGENT_MODEL }}
           HEAD_SHA: ${{ steps.pr.outputs.head }}
+          BASE_REF: ${{ steps.pr.outputs.base }}
           MAX_STEPS: ${{ inputs.max_steps }}
         run: |
-          ha-agent-qa run --repo base --code pr --diff pr.diff --commit "$HEAD_SHA" --brief brief.md \
+          ha-agent-qa run --repo base --code pr --diff pr.diff --commit "$HEAD_SHA" --base "$BASE_REF" --brief brief.md \
             --max-steps "$MAX_STEPS" | tee run.log
           echo "RUN_DIR=$(grep '^RUN_DIR=' run.log | cut -d= -f2-)" >> "$GITHUB_ENV"
 
@@ -213,7 +214,8 @@ jobs:
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
         run: |
           ha-agent-qa comment --repo base --code pr "$RUN_DIR" \
-            --artifact-url "$ARTIFACT_URL" --run-url "$RUN_URL" --evidence-dir evidence \
+            --artifact-url "$ARTIFACT_URL" --artifact-name "agent-qa-run-${{ inputs.pr_number }}" \
+            --run-url "$RUN_URL" --evidence-dir evidence \
             --evidence-url "1=${{ steps.shot1.outputs.artifact-url }}" \
             --evidence-url "2=${{ steps.shot2.outputs.artifact-url }}" \
             --evidence-url "3=${{ steps.shot3.outputs.artifact-url }}" \

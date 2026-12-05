@@ -89,7 +89,8 @@ def cmd_comment(args) -> None:
         if url.strip() and files:
             urls[files[0].name] = url.strip()
     print(comment.build(Path(args.run_dir), cfg, plugin, scrubber, notes, artifact_url=args.artifact_url or None,
-                        run_url=args.run_url or None, screenshot_urls=urls))
+                        run_url=args.run_url or None, screenshot_urls=urls,
+                        artifact_name=args.artifact_name or None))
 
 
 def cmd_evidence(args) -> None:
@@ -161,6 +162,7 @@ def main() -> None:
     p.add_argument("--notes", help="markdown file of findings a person checked; shown first")
     p.add_argument("--artifact-url", help="where the whole run was uploaded; screenshots and the footer link to it")
     p.add_argument("--run-url", help="the CI run, linked in the footer")
+    p.add_argument("--artifact-name", help="the run artifact's name, for the gh run download line in the footer")
     p.add_argument("--evidence-dir", help="folder written by `evidence`")
     p.add_argument("--evidence-url", action="append", metavar="SLOT=URL",
                    help="where the screenshot in that slot of --evidence-dir was uploaded; repeatable")
