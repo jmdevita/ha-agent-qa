@@ -49,7 +49,7 @@ tests/agent-qa/
   ...                whatever those need (fake server, scenarios, briefs)
 ```
 
-[`examples/parcel/`](examples/parcel/) is the full set for parcel-ha: these three files, the fake Parcel server and scenarios that `compose.fake.yml` mounts, and the CI caller.
+[`examples/parcel/`](examples/parcel/) is the full set for parcel-ha: these three files, the fake Parcel server and scenarios that `compose.fake.yml` mounts, and the CI caller. It also needs one change in the integration itself: base URLs that `[ha.env]` can override (see section 2.2 of the [setup guide](docs/adding-to-your-integration.md)).
 
 Step-by-step setup, written for an agent to follow: [docs/adding-to-your-integration.md](docs/adding-to-your-integration.md).
 

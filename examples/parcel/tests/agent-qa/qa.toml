@@ -17,6 +17,10 @@ unit_system = "metric"
 # that reads the host clock instead of HA's zone shows up as a wrong date.
 
 [ha.env]
+# These only work because the integration reads them: const.py takes its API and
+# web base URLs from them (defaulting to the real hosts) and services.py builds
+# its URLs from those. Without that change HA calls the real API, which the
+# test network blocks.
 PARCELAPP_API_BASE = "http://fake-parcel:8090"
 PARCELAPP_WEB_BASE = "http://fake-parcel:8090"
 
