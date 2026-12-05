@@ -48,7 +48,7 @@ tests/agent-qa/
   ...                whatever those need (fake server, scenarios, briefs)
 ```
 
-[`examples/parcel/`](examples/parcel/) is the full set for parcel-ha.
+[`examples/parcel/`](examples/parcel/) holds these three files and the CI caller for parcel-ha. The fake Parcel server and its scenarios, which `compose.fake.yml` mounts, live in parcel-ha itself.
 
 The folder sits under `tests/` because that is where a custom integration's tests usually live. pytest does not collect anything from it: none of its files are named `test_*.py`, and the hyphen keeps it from being imported as a package. If the repo lints `tests/`, exclude `tests/agent-qa/` or the linter will report `ha_agent_qa` as an unresolved import.
 
