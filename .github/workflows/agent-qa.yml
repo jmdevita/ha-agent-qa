@@ -5,8 +5,9 @@
 #
 # What the caller's repo needs:
 #   * e2e/qa.toml (and plugin, fakes) on the base branch.
-#   * A GitHub Environment (default name "agent-qa"). Add required reviewers to it
-#     if every run should also wait for an approval before it gets the secrets.
+#   * A GitHub Environment (default name "agent-qa") with required reviewers. Every
+#     run stops at "Waiting for review" until one of them approves it; that approval
+#     is the only gate, so do not leave the environment without reviewers.
 #   * In that environment (not at repo level, so they are released only after an
 #     approval): the secrets AGENT_BASE_URL (the model's OpenAI-compatible URL) and
 #     AGENT_API_KEY, and the variable AGENT_MODEL (or pass the `model` input).
@@ -25,7 +26,7 @@ on:
         required: true
         type: number
       model:
-        description: Model name at the endpoint (default: the environment's AGENT_MODEL variable)
+        description: "Model name at the endpoint. Default is the environment's AGENT_MODEL variable"
         type: string
         default: ""
       environment:
@@ -58,6 +59,7 @@ concurrency:
 
 jobs:
   agent-qa:
+    name: Agent QA (needs maintainer approval)
     runs-on: ubuntu-latest
     timeout-minutes: 60
     environment: ${{ inputs.environment }}

@@ -1,25 +1,23 @@
-# parcel-ha: ask the agent to test a pull request.
-# Runs when a maintainer adds the "agent-qa" label, or by hand for a PR number.
-# While the label is on, each new push re-runs it and updates the same comment,
-# but only on PRs opened by the owner, a member or a collaborator. A PR from an
-# outside contributor runs once per labelling: re-add the label to test again.
-# The job then waits for approval in the "agent-qa" environment, which holds
-# AGENT_BASE_URL and AGENT_API_KEY (secrets) and AGENT_MODEL (variable).
+# parcel-ha: let the agent test pull requests that change the integration.
 #
-# pull_request_target is used so the run has the environment's secrets and can
+# Every PR (and every push to one) that touches the integration starts a job that
+# stops at "Waiting for review". A reviewer of the "agent-qa" environment approves
+# it from the PR page to run the agent on that commit; without approval nothing
+# runs and the model is never called. A newer push replaces the waiting job.
+#
+# The "agent-qa" environment needs required reviewers, the secrets AGENT_BASE_URL
+# and AGENT_API_KEY, and the variable AGENT_MODEL.
+#
+# pull_request_target is used so the run can read the environment's secrets and
 # comment on fork PRs. That is safe here because the reusable workflow never runs
 # the PR's code on the runner (see the trust model at the top of that workflow).
 name: Agent QA
 
 on:
   pull_request_target:
-    types: [labeled, synchronize]
-  workflow_dispatch:
-    inputs:
-      pr_number:
-        description: Pull request number
-        required: true
-        type: number
+    types: [opened, reopened, synchronize, ready_for_review]
+    paths:
+      - "custom_components/parcelapp/**"
 
 permissions:
   contents: read
@@ -27,13 +25,8 @@ permissions:
 
 jobs:
   agent-qa:
-    if: >-
-      github.event_name == 'workflow_dispatch'
-      || (github.event.action == 'labeled' && github.event.label.name == 'agent-qa')
-      || (github.event.action == 'synchronize'
-          && contains(github.event.pull_request.labels.*.name, 'agent-qa')
-          && contains(fromJSON('["OWNER", "MEMBER", "COLLABORATOR"]'), github.event.pull_request.author_association))
+    if: ${{ !github.event.pull_request.draft }}
     uses: jmdevita/ha-agent-qa/.github/workflows/agent-qa.yml@main
     with:
-      pr_number: ${{ github.event.pull_request.number || inputs.pr_number }}
+      pr_number: ${{ github.event.pull_request.number }}
     secrets: inherit

@@ -165,11 +165,11 @@ By default the container's clock zone is set far from HA's zone (`Pacific/Honolu
 
 Setup in the integration's repo:
 
-1. Create a GitHub Environment named `agent-qa`. Required reviewers are optional: with them, every run also waits for an approval before it gets the secrets.
+1. Create a GitHub Environment named `agent-qa` and give it required reviewers. This approval is the only gate, so the environment must not be left without reviewers.
 2. In that environment (not at repo level, so they are released only after an approval), add the secrets `AGENT_BASE_URL` (the model's public OpenAI-compatible URL) and `AGENT_API_KEY`, and the variable `AGENT_MODEL`.
-3. Add the caller workflow and an `agent-qa` label.
+3. Add the caller workflow, with a `paths` filter for the integration's folder.
 
-Adding the label starts a run. While it stays on, each push to a PR from the owner, a member or a collaborator runs again and updates the same comment; a PR from an outside contributor runs once per labelling.
+How a run starts: every PR that touches the integration, and every push to one, starts a job that stops at "Waiting for review". A reviewer approves it from the PR page to test that commit; until then nothing runs and the job has no access to the model's URL or key. A newer push cancels the older job and waits again, so re-testing a fix is one approval. A job nobody approves stays pending and is marked failed after 30 days; it does not block merging unless you make it a required check. Draft PRs are skipped.
 
 The runner reaches the model over the public internet, so the key is the only thing protecting it. A self-hosted endpoint needs something in front of it that enforces the key (llama-swap has no key check by default: put a reverse proxy that checks the bearer token in front, or use its API-key setting if your version has one). Use a narrowly scoped key, and a spend or rate limit where the provider offers one. The key's value and the endpoint URL are removed from the transcript and the comment.
 
