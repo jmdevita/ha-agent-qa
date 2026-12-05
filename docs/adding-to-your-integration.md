@@ -18,7 +18,7 @@ tests/agent-qa/
 - Work on a branch. Do not change the integration's code unless section 2.2 leaves no other way; then keep it minimal and report it.
 - Everything in the fake, the scenarios and `qa.toml` is invented: no real credential, account, address, name or tracking number.
 - Run `ha-agent-qa down` before you finish unless asked to leave the stack up.
-- Install the core and its browser as in the README's [Quick start](../README.md#quick-start). Until `v0.1.0` is tagged, install from a local checkout instead: `uv tool install --editable /path/to/ha-agent-qa`.
+- Install the core and its browser as in the README's [Quick start](../README.md#quick-start). To try unreleased changes, install from a local checkout instead: `uv tool install --editable /path/to/ha-agent-qa`.
 
 ## 1. Survey the integration
 
