@@ -1,16 +1,6 @@
-# parcel-ha: let the agent test pull requests that change the integration.
-#
-# Every PR (and every push to one) that touches the integration starts a job that
-# stops at "Waiting for review". A reviewer of the "agent-qa" environment approves
-# it from the PR page to run the agent on that commit; without approval nothing
-# runs and the model is never called. A newer push replaces the waiting job.
-#
-# The "agent-qa" environment needs required reviewers, the secrets AGENT_BASE_URL
-# and AGENT_API_KEY, and the variable AGENT_MODEL.
-#
-# pull_request_target is used so the run can read the environment's secrets and
-# comment on fork PRs. That is safe here because the reusable workflow never runs
-# the PR's code on the runner (see the trust model at the top of that workflow).
+# Let the agent test pull requests that change the integration. Each run waits
+# for a reviewer of the "agent-qa" environment to approve it from the PR page.
+# Setup and the reason for pull_request_target: "CI" in ha-agent-qa's README.
 name: Agent QA
 
 on:

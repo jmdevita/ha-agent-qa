@@ -1,13 +1,9 @@
 """Load a repo's ``tests/agent-qa/qa.toml``.
 
-Two roots matter:
-
-* ``root``: the trusted checkout that holds ``tests/agent-qa/`` (qa.toml, the plugin, the
-  fake's compose file, HA config seeds).
-* ``code_root``: the checkout whose integration code is under test and whose
-  git history ``read_change`` diffs. It defaults to ``root``. In CI for pull
-  requests from forks it is the PR's checkout, while ``root`` stays the base
-  branch, so code from the PR never runs on the runner itself.
+``root`` is the trusted checkout that holds ``tests/agent-qa/``. ``code_root``
+is the checkout with the integration code under test; it defaults to ``root``
+and differs in CI, where the code comes from the PR and the rest from the base
+branch.
 """
 
 from __future__ import annotations

@@ -1,28 +1,10 @@
 # Reusable workflow: let the agent test a pull request and leave one advisory comment.
+# Setup, the approval gate and the trust model are in "CI" in the README; read it
+# before changing this file.
 #
-# Call it from an integration's repo (see examples/parcel/.github/workflows/agent-qa.yml).
-# This repo must be PUBLIC for a public repo to call it; see "CI" in the README.
-#
-# What the caller's repo needs:
-#   * tests/agent-qa/qa.toml (and plugin, fakes) on the base branch.
-#   * A GitHub Environment (default name "agent-qa") with required reviewers. Every
-#     run stops at "Waiting for review" until one of them approves it; that approval
-#     is the only gate, so do not leave the environment without reviewers.
-#   * In that environment (not at repo level, so they are released only after an
-#     approval): the secrets AGENT_BASE_URL (the model's OpenAI-compatible URL) and
-#     AGENT_API_KEY, and the variable AGENT_MODEL (or pass the `model` input).
-#
-# Third-party actions are pinned to full commit SHAs. Callers should pin this
-# workflow the same way (a release tag or a commit, not a branch).
-#
-# This is a pull_request_target design that runs PR code (inside a container),
-# which GitHub's guidance warns against. It is acceptable only because of the
-# rules below and the approval gate; read "CI" in the README before changing either.
-#
-# Trust model: tests/agent-qa/ (qa.toml, the plugin, the fakes) is always taken from the base
-# branch, so code from a PR never runs on the runner, where the model's key is.
-# Only the integration's code comes from the PR, and it runs inside the Home
-# Assistant container, whose network cannot reach anything but the declared hosts.
+# The rule everything else rests on: tests/agent-qa/ comes from the base branch,
+# the PR's code runs only inside the Home Assistant container, and no step may
+# run anything from pr/ on the runner, where the model's key is.
 name: Agent QA
 
 on:
@@ -90,17 +72,8 @@ jobs:
           path: base
           persist-credentials: false
 
-      # The PR's code arrives as plain files and a diff from GitHub's API, not as a
-      # git checkout: no git command, hook or filter ever touches it. The files are
-      # mounted read-only into the Home Assistant container and the diff is text for
-      # the agent. No step may run anything from pr/ on the runner.
-      #
-      # Why not actions/checkout: for a fork's PR under pull_request_target it needs
-      # `allow-unsafe-pr-checkout: true`. That flag adds no protection and removes
-      # none; it is GitHub's way of making a maintainer confirm that a fork's code in
-      # a job with secrets is never executed there. Downloading the files does not
-      # ask that question, so this comment is the confirmation: the rule above is
-      # what keeps this safe, with or without the flag. See "CI" in the README.
+      # Plain files and a diff from GitHub's API, not a git checkout. They are only
+      # mounted read-only into the container and shown to the agent as text.
       - name: Download the pull request's files and diff (code under test)
         env:
           HEAD_SHA: ${{ steps.pr.outputs.head }}

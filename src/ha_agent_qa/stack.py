@@ -1,19 +1,12 @@
 """Bring the test stack up and down.
 
-Layout (all names start with the project, ``<domain>-qa``):
+Containers (all names start with the project, ``<domain>-qa``):
 
-* ``<project>-net``: a Docker network, ``--internal`` by default, so nothing
-  on it can reach the internet or the LAN.
-* ``<project>-homeassistant``: Home Assistant, started and onboarded by
-  ha-testcontainer, attached only to that network.
-* ``<project>-gateway``: a socat container that publishes HA on
-  ``127.0.0.1:<port>`` (an internal network cannot publish ports itself).
-* ``<project>-egress-N``: one socat container per host in ``[egress] allow``.
-  It carries that host's name as a network alias and forwards the TCP stream,
-  so TLS still verifies and only the declared hosts are reachable.
-* The repo's own compose services (its fake upstream, brokers, ...), started
-  from ``[services] compose`` and attached to the network under their service
-  names.
+* ``-net``: a Docker network, ``--internal`` by default, so nothing on it can reach out.
+* ``-homeassistant``: started and onboarded by ha-testcontainer, on that network only.
+* ``-gateway``: socat, publishes HA on ``127.0.0.1:<port>`` (an internal network cannot).
+* ``-egress-N``: socat, one per ``[egress] allow`` host, aliased to that host's name.
+* The repo's compose services, attached to the network under their service names.
 """
 
 from __future__ import annotations
