@@ -98,7 +98,8 @@ def add_planned(ledger: list[dict], behaviours) -> list[dict]:
     return added
 
 
-def record(ledger: list[dict], id, result, observed, setup=None, repro=None, evidence=None, step=None) -> dict:
+def record(ledger: list[dict], id, result, observed, setup=None, repro=None, evidence=None, step=None,
+           data: dict | None = None) -> dict:
     """Record one planned behaviour's result. It may be recorded again after
     a retest; what was expected stays as planned."""
     entry = next((e for e in ledger if e["id"].lower() == _text(id).lower()), None)
@@ -111,7 +112,7 @@ def record(ledger: list[dict], id, result, observed, setup=None, repro=None, evi
     if not _text(observed):
         raise ValueError("observed is required: the exact strings you saw, or for UNSURE why it cannot be decided")
     entry.update(result=found.group(0), observed=_text(observed), setup=_text(setup), repro=_text(repro),
-                 evidence=_text(evidence), step=step)
+                 evidence=_text(evidence), step=step, data=data)
     return entry
 
 
@@ -223,15 +224,42 @@ def shot(name: str, links: dict | None) -> str:
     return f"[`{name}`]({url})" if url else f"`{name}`"
 
 
+def agent_made(row: dict) -> bool:
+    return bool((row.get("data") or {}).get("made_by_agent"))
+
+
+def data_label(row: dict) -> str:
+    data = row.get("data") or {}
+    if not data:
+        return ""
+    return "made by the agent" if data.get("made_by_agent") else f"prepared: {data.get('source', '')}".rstrip(": ")
+
+
+def made_note(fails: list[dict]) -> list[str]:
+    """Above the failed results: how many rest on data the agent made, whose
+    expected values are the agent's own reading."""
+    made = sum(1 for r in fails if agent_made(r))
+    if not made:
+        return []
+    which = "it rests" if len(fails) == 1 else ("all rest" if made == len(fails) else f"{made} of these rest")
+    return [f"⚠️ {which.capitalize()} on test data the agent made itself, so what it expected is its own reading "
+            "of the change: check that before treating it as a bug.", ""]
+
+
 def results_table(rows: list[dict], links: dict | None = None, repro: bool = False) -> list[str]:
     """Passed or failed results as a table. The Screenshot column appears only
-    when a result has one."""
+    when a result has one, the Data column only when a result rests on data
+    the agent made."""
     shown = any(r.get("evidence") for r in rows)
+    sourced = any(agent_made(r) for r in rows)
     keys = ["behaviour"] + (["setup"] if any(r["setup"] for r in rows) else []) + ["expected", "observed"]
-    head = ["#", *(k.capitalize() for k in keys)] + (["Repro"] if repro else []) + (["Screenshot"] if shown else [])
+    head = (["#", *(k.capitalize() for k in keys)] + (["Data"] if sourced else []) + (["Repro"] if repro else [])
+            + (["Screenshot"] if shown else []))
     out = ["| " + " | ".join(head) + " |", "|" + "---|" * len(head)]
     for i, r in enumerate(rows, 1):
         cells = [str(i), *(cell(r[k]) for k in keys)]
+        if sourced:
+            cells.append(("⚠️ " if agent_made(r) else "") + cell(data_label(r)))
         if repro:
             cells.append("`" + cell(r["repro"]).replace("`", "'") + "`" if r["repro"] else "")
         if shown:
@@ -308,7 +336,7 @@ def render(data: dict) -> str:
             if skipped:
                 out += [f"## Could not test ({len(skipped)})", "", *untested_table(skipped)]
         if rows:
-            out += [f"## {title} ({len(rows)})", "", *results_table(rows, repro=result == "FAIL")]
+            out += [f"## {title} ({len(rows)})", "", *(made_note(rows) if result == "FAIL" else []), *results_table(rows, repro=result == "FAIL")]
     if not by_result(data, "FAIL") and untested(data):
         out += [f"## Could not test ({len(untested(data))})", "", *untested_table(untested(data))]
     if data["findings"]:

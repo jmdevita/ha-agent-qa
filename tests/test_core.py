@@ -478,3 +478,36 @@ def test_expected_errors_window(monkeypatch):
     log.append(error)  # after the window: a real error
     result = asyncio.run(CoreChecks().ha_log_errors(ctx))
     assert isinstance(result, str) and result.startswith("1 error(s) from the integration")
+
+
+def test_request_fields(monkeypatch):
+    from ha_agent_qa.agent import request_fields
+
+    cfg = SimpleNamespace(request={"reasoning_effort": "medium", "model": "x"})
+    monkeypatch.setenv("AGENT_REQUEST", '{"reasoning_effort": "high", "chat_template_kwargs": {"enable_thinking": true}}')
+    assert request_fields(cfg) == {"reasoning_effort": "high", "chat_template_kwargs": {"enable_thinking": True}}
+    monkeypatch.setenv("AGENT_REQUEST", "[1]")
+    try:
+        request_fields(cfg)
+        raise AssertionError("a list must be refused")
+    except ValueError:
+        pass
+
+
+def test_scenario_with_expectation():
+    from ha_agent_qa.config import _scenario
+
+    assert _scenario("no parcels") == "no parcels"
+    assert _scenario({"situation": "an ambiguous date", "expect": "4 Nov"}) == "an ambiguous date. Expected: 4 Nov"
+
+
+def test_agent_made_fail_is_marked():
+    from ha_agent_qa import report as reports
+
+    ledger = [{"id": "B1", "behaviour": "ambiguous date", "expected": "4 Nov", "result": None},
+              {"id": "B2", "behaviour": "recent date", "expected": "2 days ago", "result": None}]
+    reports.record(ledger, "B1", "FAIL", "11 Apr", data={"source": "set_deliveries", "made_by_agent": True})
+    reports.record(ledger, "B2", "FAIL", "now", data={"source": "scenario pr106-dates", "made_by_agent": False})
+    text = reports.render(reports.from_ledger(ledger, "Two fails."))
+    assert "1 of these rest on test data the agent made" in text
+    assert "⚠️ made by the agent" in text and "prepared: scenario pr106-dates" in text

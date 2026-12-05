@@ -121,6 +121,7 @@ class Session:
         self.ledger: list[dict] = []  # planned behaviours and their recorded results
         self.step = 0  # the agent's current step, for the ledger
         self.expected: list[list] = []  # [first, end) log lines where errors were forced on purpose
+        self.data: dict | None = None  # the test data in place, as the plugin last declared it
         self.scrubber = safety.Scrubber(safety.secret_values(cfg, self.state), cfg.scrub, plugin.scrub)
         self._pw = self._browser = self._page = None
 
@@ -134,6 +135,13 @@ class Session:
             self.expected.append([mark, None])
         elif not on and open_:
             self.expected[-1][1] = mark
+
+    def data_source(self, name: str, *, made_by_agent: bool = False):
+        """Say what test data is now in place. A plugin tool that loads data calls
+        this: a prepared scenario by name, or data the agent wrote itself. Each
+        recorded result keeps the source in place at the time, and the report marks
+        results that rest on data the agent made."""
+        self.data = {"source": name, "made_by_agent": made_by_agent}
 
     def is_expected(self, line: int) -> bool:
         """Whether a log line falls in a window set with expect_errors."""
@@ -496,7 +504,7 @@ class CoreTools:
             repro: for FAIL, the exact data that reproduces it
             evidence: file name of the view_card screenshot that shows it, if there is one
         """
-        entry = reports.record(ctx.ledger, id, result, observed, setup, repro, evidence, ctx.step)
+        entry = reports.record(ctx.ledger, id, result, observed, setup, repro, evidence, ctx.step, data=ctx.data)
         ctx.save_ledger()
         return {"recorded": entry["id"], "expected": entry["expected"], "observed": entry["observed"],
                 "result": entry["result"], "still_to_test": [e["id"] for e in ctx.ledger if not e["result"]]}

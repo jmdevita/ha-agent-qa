@@ -110,7 +110,8 @@ def _template(data: dict, checks: list[dict], failed: list[dict], errors: int, n
                         reports.untested_table(skipped, links) + _card_quotes(skipped, shots, links))
     if fails:
         out += _details(f"<b>❌ Failed ({len(fails)})</b>",
-                        reports.results_table(fails, links, repro=True) + _card_quotes(fails, shots, links), open_=True)
+                        reports.made_note(fails) + reports.results_table(fails, links, repro=True)
+                        + _card_quotes(fails, shots, links), open_=True)
     if data["findings"]:
         out += _details(f"<b>🔎 Other findings ({len(data['findings'])})</b>", reports.finding_lines(data["findings"]))
     return out
