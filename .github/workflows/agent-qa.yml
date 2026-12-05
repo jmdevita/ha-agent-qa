@@ -1,0 +1,244 @@
+# Reusable workflow: let the agent test a pull request and leave one advisory comment.
+# Setup, the approval gate and the trust model are in "CI" in the README; read it
+# before changing this file.
+#
+# The rule everything else rests on: tests/agent-qa/ comes from the base branch,
+# the PR's code runs only inside the Home Assistant container, and no step may
+# run anything from pr/ on the runner, where the model's key is.
+name: Agent QA
+
+on:
+  workflow_call:
+    inputs:
+      pr_number:
+        description: Pull request to test
+        required: true
+        type: number
+      model:
+        description: "Model name at the endpoint. Default is the environment's AGENT_MODEL variable"
+        type: string
+        default: ""
+      environment:
+        description: GitHub Environment that gates the run and holds the secrets
+        type: string
+        default: agent-qa
+      core_ref:
+        description: Tag or commit of ha-agent-qa to install. Use the same one as in the caller's `uses:` line
+        required: true
+        type: string
+      max_steps:
+        type: number
+        default: 40
+    secrets:
+      AGENT_BASE_URL:
+        required: false
+      AGENT_API_KEY:
+        required: false
+      CORE_TOKEN:
+        description: Read token for ha-agent-qa while that repo is private (template use only)
+        required: false
+
+permissions:
+  contents: read
+  pull-requests: write
+
+concurrency:
+  group: agent-qa-${{ inputs.pr_number }}
+  cancel-in-progress: true
+
+jobs:
+  agent-qa:
+    name: Agent QA (needs maintainer approval)
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    environment: ${{ inputs.environment }}
+    env:
+      GH_TOKEN: ${{ github.token }}
+      REPO: ${{ github.repository }}
+      PR: ${{ inputs.pr_number }}
+    steps:
+      - name: Look up the pull request
+        id: pr
+        run: |
+          gh api "repos/$REPO/pulls/$PR" > pr.json
+          echo "base=$(jq -r .base.ref pr.json)" >> "$GITHUB_OUTPUT"
+          echo "head=$(jq -r .head.sha pr.json)" >> "$GITHUB_OUTPUT"
+          { jq -r '"# " + .title'  pr.json; echo; jq -r '.body // ""' pr.json; } > brief.md
+
+      - name: Check out the base branch (trusted tests/agent-qa/)
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ steps.pr.outputs.base }}
+          path: base
+          persist-credentials: false
+
+      # Plain files and a diff from GitHub's API, not a git checkout. They are only
+      # mounted read-only into the container and shown to the agent as text.
+      - name: Download the pull request's files and diff (code under test)
+        env:
+          HEAD_SHA: ${{ steps.pr.outputs.head }}
+        run: |
+          mkdir pr
+          gh api "repos/$REPO/tarball/$HEAD_SHA" > pr.tar.gz
+          tar -xzf pr.tar.gz -C pr --strip-components=1
+          gh api "repos/$REPO/pulls/$PR" -H "Accept: application/vnd.github.diff" > pr.diff
+
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+
+      - name: Install ha-agent-qa
+        env:
+          CORE_REF: ${{ inputs.core_ref }}
+          CORE_TOKEN: ${{ secrets.CORE_TOKEN }}
+        run: |
+          if [ -n "$CORE_TOKEN" ]; then
+            git config --global url."https://x-access-token:${CORE_TOKEN}@github.com/jmdevita/ha-agent-qa".insteadOf \
+              "https://github.com/jmdevita/ha-agent-qa"
+          fi
+          uv tool install "git+https://github.com/jmdevita/ha-agent-qa@${CORE_REF}"
+          ha-agent-qa install-browser --with-deps
+
+      - name: Start the stack
+        run: |
+          ha-agent-qa up --repo base --code pr
+          ha-agent-qa bootstrap --repo base --code pr
+
+      - name: Run the agent
+        env:
+          AGENT_BASE_URL: ${{ secrets.AGENT_BASE_URL }}
+          AGENT_API_KEY: ${{ secrets.AGENT_API_KEY }}
+          AGENT_MODEL: ${{ inputs.model || vars.AGENT_MODEL }}
+          HEAD_SHA: ${{ steps.pr.outputs.head }}
+          MAX_STEPS: ${{ inputs.max_steps }}
+        run: |
+          ha-agent-qa run --repo base --code pr --diff pr.diff --commit "$HEAD_SHA" --brief brief.md \
+            --max-steps "$MAX_STEPS" | tee run.log
+          echo "RUN_DIR=$(grep '^RUN_DIR=' run.log | cut -d= -f2-)" >> "$GITHUB_ENV"
+
+      # The run was scrubbed as it was written. This verifies it: if the key, the
+      # endpoint or the test token is still in any file, the job stops here and
+      # nothing is uploaded or posted.
+      - name: Verify nothing secret is in the run
+        env:
+          AGENT_BASE_URL: ${{ secrets.AGENT_BASE_URL }}
+          AGENT_API_KEY: ${{ secrets.AGENT_API_KEY }}
+        run: ha-agent-qa leak-check --repo base --code pr "$RUN_DIR"
+
+      # Uploaded before the comment is built, so the comment can link to it.
+      - name: Upload the run
+        id: upload
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: agent-qa-run-${{ inputs.pr_number }}
+          path: base/tests/agent-qa/.work/runs/
+          include-hidden-files: true
+          if-no-files-found: ignore
+
+      # The screenshots that results point at (failed first, at most 8) are also
+      # uploaded one by one, not zipped, so the comment can link to each picture.
+      # An unzipped upload takes exactly one file, hence one step per slot; a slot
+      # with no file is skipped and that screenshot links to the whole run instead.
+      - name: Pick the screenshots behind the results
+        run: ha-agent-qa evidence --repo base --code pr "$RUN_DIR" evidence
+
+      - name: Upload screenshot 1
+        id: shot1
+        if: hashFiles('evidence/slot1/*') != ''
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          path: evidence/slot1/*
+          archive: false
+
+      - name: Upload screenshot 2
+        id: shot2
+        if: hashFiles('evidence/slot2/*') != ''
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          path: evidence/slot2/*
+          archive: false
+
+      - name: Upload screenshot 3
+        id: shot3
+        if: hashFiles('evidence/slot3/*') != ''
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          path: evidence/slot3/*
+          archive: false
+
+      - name: Upload screenshot 4
+        id: shot4
+        if: hashFiles('evidence/slot4/*') != ''
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          path: evidence/slot4/*
+          archive: false
+
+      - name: Upload screenshot 5
+        id: shot5
+        if: hashFiles('evidence/slot5/*') != ''
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          path: evidence/slot5/*
+          archive: false
+
+      - name: Upload screenshot 6
+        id: shot6
+        if: hashFiles('evidence/slot6/*') != ''
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          path: evidence/slot6/*
+          archive: false
+
+      - name: Upload screenshot 7
+        id: shot7
+        if: hashFiles('evidence/slot7/*') != ''
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          path: evidence/slot7/*
+          archive: false
+
+      - name: Upload screenshot 8
+        id: shot8
+        if: hashFiles('evidence/slot8/*') != ''
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          path: evidence/slot8/*
+          archive: false
+
+      - name: Build the comment
+        env:
+          AGENT_BASE_URL: ${{ secrets.AGENT_BASE_URL }}
+          AGENT_API_KEY: ${{ secrets.AGENT_API_KEY }}
+          ARTIFACT_URL: ${{ steps.upload.outputs.artifact-url }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          ha-agent-qa comment --repo base --code pr "$RUN_DIR" \
+            --artifact-url "$ARTIFACT_URL" --run-url "$RUN_URL" --evidence-dir evidence \
+            --evidence-url "1=${{ steps.shot1.outputs.artifact-url }}" \
+            --evidence-url "2=${{ steps.shot2.outputs.artifact-url }}" \
+            --evidence-url "3=${{ steps.shot3.outputs.artifact-url }}" \
+            --evidence-url "4=${{ steps.shot4.outputs.artifact-url }}" \
+            --evidence-url "5=${{ steps.shot5.outputs.artifact-url }}" \
+            --evidence-url "6=${{ steps.shot6.outputs.artifact-url }}" \
+            --evidence-url "7=${{ steps.shot7.outputs.artifact-url }}" \
+            --evidence-url "8=${{ steps.shot8.outputs.artifact-url }}" > comment.md
+
+      - name: Verify nothing secret is in the comment
+        env:
+          AGENT_BASE_URL: ${{ secrets.AGENT_BASE_URL }}
+          AGENT_API_KEY: ${{ secrets.AGENT_API_KEY }}
+        run: ha-agent-qa leak-check --repo base --code pr comment.md
+
+      - name: Post or update the comment
+        run: |
+          marker=$(head -n 1 comment.md)
+          id=$(gh api "repos/$REPO/issues/$PR/comments" --paginate \
+            | jq -r --arg m "$marker" '.[] | select(.body | startswith($m)) | .id' | head -n 1)
+          if [ -n "$id" ]; then
+            gh api -X PATCH "repos/$REPO/issues/comments/$id" -F body=@comment.md > /dev/null
+          else
+            gh api "repos/$REPO/issues/$PR/comments" -F body=@comment.md > /dev/null
+          fi
+
+      - name: Remove the stack
+        if: always()
+        run: ha-agent-qa down --repo base --code pr || true
