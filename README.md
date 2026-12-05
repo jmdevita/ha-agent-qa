@@ -140,7 +140,9 @@ class ParcelPlugin(Plugin):
 
 ### Generic tools
 
-`read_change`, `plan`, `set_profile`, `set_timezone`, `get_sensors`, `view_card`, `refresh_and_settle`, `capture_events`, `restart_ha`, `reload_entry`, `record_result`, `finish`.
+`read_change`, `plan`, `set_profile`, `set_timezone`, `get_sensors`, `view_card`, `refresh_and_settle`, `capture_events`, `set_log_level`, `read_log`, `restart_ha`, `reload_entry`, `record_result`, `finish`.
+
+`set_profile` checks the browser page afterwards and fails if the page does not use what was saved. It refuses a language the frontend has no translation for (such as `en-AU`), because the page would silently fall back to `en`. `view_card` says when a screenshot is identical to an earlier one, so a setting that never reached the page is not mistaken for a pass. `read_log` returns the integration's log entries from the run with secrets removed; `set_log_level` turns on its debug or info logging first.
 
 ### Harness checks
 

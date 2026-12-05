@@ -4,6 +4,7 @@ generic tools and checks every integration gets."""
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import json
 import re
 import subprocess
@@ -54,6 +55,17 @@ CARD_TEXT_JS = """(tag) => {
 }"""
 
 
+LOCALE_JS = """() => {
+  const hass = document.querySelector('home-assistant')?.hass;
+  if (!hass?.locale) return null;
+  return {locale: hass.locale, languages: Object.keys(hass.translationMetadata?.translations || {})};
+}"""
+
+# One line of the HA log: date, time, level, (thread), [logger], message.
+LOG_ENTRY = re.compile(r"^\d{4}-\d{2}-\d{2} \S+ (DEBUG|INFO|WARNING|ERROR|CRITICAL) \([^)]*\) \[([^\]]+)\]")
+LEVELS = ("DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL")
+
+
 def filter_diff(diff: str, watch: list[str]) -> str:
     """Keep the files of a unified diff that are under one of the watched paths."""
     prefixes = [w.rstrip("/") for w in watch]
@@ -82,6 +94,7 @@ class Session:
         self.started = time.time()
         self.console: list[str] = []
         self.shots = 0
+        self.shot_hashes: dict[str, str] = {}  # screenshot content hash -> first file with it
         self.final: dict | None = None  # the report, once finish accepts it
         self.ledger: list[dict] = []  # planned behaviours and their recorded results
         self.step = 0  # the agent's current step, for the ledger
@@ -163,6 +176,14 @@ class Session:
             self._page.on("pageerror", lambda e: self.console.append(f"pageerror: {e}"))
         return self._page
 
+    async def page_locale(self) -> dict:
+        """Load Home Assistant in the browser and return the locale the
+        frontend actually uses, plus the languages it has translations for."""
+        page = await self.page()
+        await page.goto(self.dashboard_url() or self.state["ha_url"], wait_until="networkidle")
+        await page.wait_for_function(LOCALE_JS, timeout=20_000)
+        return await page.evaluate(LOCALE_JS)
+
     def save_ledger(self) -> None:
         """Keep the ledger on disk as it changes, so a run that dies keeps it."""
         if self.out:
@@ -198,14 +219,20 @@ class CoreTools:
                           date_format: Literal["language", "system", "DMY", "MDY", "YMD"] | None = None,
                           time_format: Literal["language", "system", "12", "24"] | None = None,
                           time_zone: Literal["local", "server"] | None = None):
-        """Set the test user's profile (Profile > General). Omitted fields keep their value.
+        """Set the test user's profile (Profile > General). Omitted fields keep their value. Returns the locale the browser page actually uses afterwards, which is what view_card shows.
 
         Args:
-            language: e.g. en, en-AU, en-GB, de
+            language: a language Home Assistant's frontend has a translation for, e.g. en, en-GB, de, fr, pt-BR. Others (en-AU, en-US) are refused, because the frontend would fall back to en
             date_format: language follows the language's convention
             time_format: 12 or 24 hour clock, or follow the language
             time_zone: show times in the browser's zone (local) or Home Assistant's (server)
         """
+        if language:
+            languages = (await ctx.page_locale())["languages"]
+            if languages and language not in languages:
+                close = [lang for lang in languages if lang.split("-")[0] == language.split("-")[0]]
+                raise ValueError(f"Home Assistant's frontend has no {language!r} translation, so the page would "
+                                 f"fall back to another language. Use one it has: {', '.join(close or languages)}")
         current = (await ctx.ha.ws("frontend/get_user_data", key="language")).get("value") or {}
         value = {"language": "en", "number_format": "language", "time_format": "language",
                  "date_format": "language", "time_zone": "local", "first_weekday": "language", **current}
@@ -214,7 +241,14 @@ class CoreTools:
             if new:
                 value[key] = new
         await ctx.ha.ws("frontend/set_user_data", key="language", value=value)
-        return value
+        # Check the page, not just what was saved: view_card shows what the frontend uses.
+        locale = (await ctx.page_locale())["locale"]
+        differ = {k: (value[k], locale.get(k)) for k in ("language", "date_format", "time_format", "time_zone")
+                  if locale.get(k) != value[k]}
+        if differ:
+            raise RuntimeError("the profile was saved, but the page uses something else: " +
+                               ", ".join(f"{k} {page!r} instead of {want!r}" for k, (want, page) in differ.items()))
+        return {"profile": value, "page_locale": locale}
 
     @tool
     async def set_timezone(self, ctx: Session, zone: str):
@@ -260,9 +294,61 @@ class CoreTools:
             name = f"{ctx.shots:02d}-{re.sub(r'[^A-Za-z0-9]+', '-', label)[:40]}.png"
             await page.screenshot(path=ctx.out / name, full_page=True)
             result["screenshot"] = name
+            digest = hashlib.sha1((ctx.out / name).read_bytes()).hexdigest()
+            if digest in ctx.shot_hashes:
+                # Same pixels as before: whatever changed since did not reach the page.
+                result["same_as"] = ctx.shot_hashes[digest]
+                result["note"] = (f"this screenshot is identical to {ctx.shot_hashes[digest]}; nothing you "
+                                  "changed since then is visible on the dashboard")
+            else:
+                ctx.shot_hashes[digest] = name
         if not texts:
             result["note"] = f"no {tag.lower()} found on the page"
         return result
+
+    @tool
+    async def set_log_level(self, ctx: Session, level: Literal["debug", "info", "warning", "error"]):
+        """Set the log level of the integration's own logger. Home Assistant logs only warnings and errors by default, so set debug or info before making the integration log what you want to read with read_log.
+
+        Args:
+            level: the lowest level to log from now on
+        """
+        name = f"custom_components.{ctx.cfg.domain}"
+        await ctx.ha.rest("POST", "/api/services/logger/set_level", {name: level})
+        return {"logger": name, "level": level}
+
+    @tool
+    async def read_log(self, ctx: Session, contains: str | None = None,
+                       level: Literal["debug", "info", "warning", "error"] = "debug",
+                       integration_only: bool = True, max_entries: int = 100):
+        """Home Assistant log entries from this run, newest last, with tracebacks. Secrets are removed.
+
+        Args:
+            contains: only entries containing this text (case-insensitive)
+            level: the lowest level to include
+            integration_only: only entries from the integration's loggers (default true)
+            max_entries: at most this many, the newest (default 100)
+        """
+        log = ANSI.sub("", stack.ha_logs(ctx.cfg, since=ctx.started))
+        lowest = LEVELS.index(level.upper())
+        prefix = f"custom_components.{ctx.cfg.domain}"
+        entries, current = [], None
+        for line in log.splitlines():
+            match = LOG_ENTRY.match(line)
+            if match:
+                keep = LEVELS.index(match.group(1)) >= lowest and (
+                    not integration_only or match.group(2).startswith(prefix))
+                current = [line] if keep else None
+                if keep:
+                    entries.append(current)
+            elif current is not None:
+                current.append(line)  # traceback or a multi-line message
+        texts = ["\n".join(e)[:3000] for e in entries]
+        if contains:
+            texts = [t for t in texts if contains.lower() in t.lower()]
+        shown = texts[-max(1, min(max_entries, 500)):]
+        return {"entries": len(texts), "shown": len(shown),
+                "log": ctx.scrubber.secrets_only("\n".join(shown)) or "(no matching entries)"}
 
     @tool
     async def refresh_and_settle(self, ctx: Session):
