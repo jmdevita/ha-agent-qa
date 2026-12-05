@@ -335,13 +335,9 @@ class CoreTools:
                 "result": entry["result"], "still_to_test": [e["id"] for e in ctx.ledger if not e["result"]]}
 
     @tool(parameters=FINISH_PARAMETERS)
-    async def finish(self, ctx: Session, summary=None, findings=None, not_tested=None, results=None,
-                     report=None, **_):
+    async def finish(self, ctx: Session, summary=None, findings=None, not_tested=None, **_):
         """End the session. Results come from what you recorded with record_result; give only the summary, other findings and what you could not test."""
-        if any(e["result"] for e in ctx.ledger):
-            ctx.final = reports.from_ledger(ctx.ledger, summary, findings, not_tested)
-        else:  # a model that skipped the ledger
-            ctx.final = reports.normalize(summary, results, findings, not_tested, report)
+        ctx.final = reports.from_ledger(ctx.ledger, summary, findings, not_tested)
         return "report received"
 
 

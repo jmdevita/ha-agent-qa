@@ -9,12 +9,9 @@ Results are collected in a ledger that the core owns, as the run goes:
 
 So each verdict is made while its evidence is fresh, the expectation is fixed
 before the observation, and a run that is cut off keeps what it recorded. The
-core lays out ``report.md`` and the PR comment from the ledger, so every
-integration's comment has the same shape and a result can only be PASS, FAIL
-or UNSURE.
-
-A model that skips the ledger and hands ``finish`` its results, or free text
-in ``report``, is still accepted.
+ledger is the only source of results: the core lays out ``report.md`` and the
+PR comment from it, so every integration's comment has the same shape and a
+result can only be PASS, FAIL or UNSURE.
 """
 
 from __future__ import annotations
@@ -120,78 +117,33 @@ def record(ledger: list[dict], id, result, observed, setup=None, repro=None, evi
 
 def from_ledger(ledger: list[dict], summary=None, findings=None, not_tested=None) -> dict:
     """The final report from the ledger. Planned behaviours with no recorded
-    result are listed as not tested, never as passed."""
-    extra = [i for i in (not_tested if isinstance(not_tested, list) else [])]
-    said = json.dumps(extra, default=str)  # the model's own reason for a planned item replaces ours
-    skipped = [{"behaviour": e["behaviour"], "reason": "Planned, but no result was recorded"}
-               for e in ledger if not e["result"] and not re.search(rf"\b{re.escape(str(e['id']))}\b", said)]
-    return normalize(summary, [e for e in ledger if e["result"]], findings, extra + skipped)
+    result are listed as not tested, never as passed.
 
-
-def _untested(item) -> dict:
-    """One "could not test" entry as {behaviour, reason}. A model that sends a
-    plain sentence usually puts the reason after a dash or in brackets at the
-    end; split it there so the reason gets its own column."""
-    if isinstance(item, dict):
-        return {"behaviour": _text(item.get("behaviour")), "reason": _text(item.get("reason"))}
-    text = _text(item)
-    for pattern in (r"^(.+?)\s+[—–]\s+(.+)$", r"^(.+?)\s+-\s+(.+)$", r"^(.+?)\s*\(([^()]+)\)\.?$", r"^(.+?):\s+(.+)$"):
-        found = re.match(pattern, text, flags=re.S)
-        if found:
-            return {"behaviour": found.group(1).strip(), "reason": found.group(2).strip().rstrip(".")}
-    return {"behaviour": text, "reason": ""}
-
-
-def _text(value) -> str:
-    return str(value).strip() if value is not None else ""
-
-
-def normalize(summary=None, results=None, findings=None, not_tested=None, report=None) -> dict:
-    """Check and tidy ``finish``'s arguments. Raises ValueError, which goes
-    back to the model, when there is nothing usable.
-
-    Returns ``{"summary", "results", "findings", "not_tested"}``, or
-    ``{"text": ...}`` for a free-text report.
+    Returns ``{"summary", "results", "findings", "not_tested"}``. Raises
+    ValueError, which goes back to the model, when the summary is missing.
     """
-    rows = []
-    for item in results if isinstance(results, list) else []:
-        if not isinstance(item, dict):
-            continue
-        found = _RESULT.search(_text(item.get("result")).upper())
-        rows.append({
-            "behaviour": _text(item.get("behaviour")) or _text(item.get("setup")) or "(unnamed)",
-            "setup": _text(item.get("setup")),
-            "expected": _text(item.get("expected")),
-            "observed": _text(item.get("observed")),
-            # A result the core cannot read is not a pass.
-            "result": found.group(0) if found else "UNSURE",
-            "repro": _text(item.get("repro")),
-            "evidence": _text(item.get("evidence")),
-            "step": item.get("step") if isinstance(item.get("step"), int) else None,
-        })
-    if not rows:
-        if _text(report):
-            return {"text": _text(report)}
-        raise ValueError("no results recorded: call plan, then record_result for each behaviour you "
-                         "tested, then finish")
+    results = [e for e in ledger if e["result"]]
     if not _text(summary):
         raise ValueError("finish needs a `summary` of at most four sentences")
-
     notes = []
     for item in findings if isinstance(findings, list) else []:
-        if isinstance(item, dict):
-            entry = {"title": _text(item.get("title")), "detail": _text(item.get("detail")),
-                     "repro": _text(item.get("repro"))}
-        else:
-            entry = {"title": _text(item), "detail": "", "repro": ""}
+        item = item if isinstance(item, dict) else {"title": item}
+        entry = {"title": _text(item.get("title")), "detail": _text(item.get("detail")), "repro": _text(item.get("repro"))}
         if entry["title"] or entry["detail"]:
             notes.append(entry)
     skipped = []
     for item in not_tested if isinstance(not_tested, list) else []:
-        entry = _untested(item)
-        if entry["behaviour"]:
-            skipped.append(entry)
-    return {"summary": _text(summary), "results": rows, "findings": notes, "not_tested": skipped}
+        item = item if isinstance(item, dict) else {"behaviour": item}
+        if _text(item.get("behaviour")):
+            skipped.append({"behaviour": _text(item["behaviour"]), "reason": _text(item.get("reason"))})
+    said = json.dumps(skipped)  # a planned behaviour the model already explained is not listed twice
+    skipped += [{"behaviour": e["behaviour"], "reason": "Planned, but no result was recorded"}
+                for e in ledger if not e["result"] and not re.search(rf"\b{re.escape(e['id'])}\b", said)]
+    return {"summary": _text(summary), "results": results, "findings": notes, "not_tested": skipped}
+
+
+def _text(value) -> str:
+    return str(value).strip() if value is not None else ""
 
 
 def load_transcript(run: Path) -> list[dict]:
@@ -294,7 +246,6 @@ def untested(data: dict) -> list[dict]:
     rows = [{"behaviour": r["behaviour"], "reason": r["observed"] or "Could not be decided",
              "evidence": r.get("evidence", "")} for r in by_result(data, "UNSURE")]
     for note in data["not_tested"]:
-        note = _untested(note)  # a plain string in a report written by an earlier version
         rows.append({**note, "reason": note["reason"] or "No reason given", "evidence": ""})
     return rows
 
@@ -317,7 +268,9 @@ def verdict(data: dict, checks: list[dict] | None = None) -> str:
     skipped = len(untested(data))
     broken = [c for c in checks or [] if c["status"] != "pass"]
     s = lambda n: "" if n == 1 else "s"
-    if failed:
+    if not data["results"]:
+        head = "⚠️ Nothing was tested"
+    elif failed:
         head = f"❌ {failed} behaviour{s(failed)} failed"
     elif broken:
         head = f"❌ {len(broken)} harness check{s(len(broken))} failed"

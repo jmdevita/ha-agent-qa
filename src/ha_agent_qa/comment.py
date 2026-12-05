@@ -16,8 +16,8 @@ Empty sections are left out. A screenshot named by a result is a link when the
 caller says where it was uploaded. The comment starts with a marker line so a
 later run edits the same comment. Every part goes through the public scrubber.
 
-A run whose model sent free text instead of recording results has no
-report.json; its text is shown as written, in one open section.
+A run where nothing was recorded has no report.json; the comment then says
+why and shows the harness checks.
 
 Nothing here posts anything.
 """
@@ -25,7 +25,6 @@ Nothing here posts anything.
 from __future__ import annotations
 
 import json
-import re
 from pathlib import Path
 
 from . import report as reports
@@ -36,21 +35,7 @@ from .safety import Scrubber
 
 MAX_CHARS = 60_000  # GitHub's comment limit is 65,536
 MAX_SUMMARY = 1200  # characters of the model's summary shown at the top
-RESULT = re.compile(r"\b(PASS|FAIL|UNSURE)\b")
 ICON = {"pass": "✅", "fail": "❌", "error": "⚠️"}
-
-
-def result_counts(report: str) -> dict[str, int]:
-    """PASS/FAIL/UNSURE from the last cell of each table row in the report."""
-    counts = {"PASS": 0, "FAIL": 0, "UNSURE": 0}
-    for line in report.splitlines():
-        if not line.startswith("|") or set(line.replace("|", "").strip()) <= set("-: "):
-            continue
-        cells = [c.strip() for c in line.strip().strip("|").split("|")]
-        found = RESULT.search(cells[-1]) if cells else None
-        if found:
-            counts[found.group(1)] += 1
-    return counts
 
 
 def card_views(records: list[dict]) -> list[dict]:
@@ -107,24 +92,6 @@ def _template(data: dict, checks: list[dict], failed: list[dict], errors: int, n
     return out
 
 
-def _free_text(report: str, checks: list[dict], failed: list[dict], views: list[dict], errors: int,
-               notes: str | None) -> list[str]:
-    """The body for a report the model wrote as free text: shown as written."""
-    counts = result_counts(report)
-    summary = (f"**{counts['PASS']} pass** · **{counts['FAIL']} fail** · **{counts['UNSURE']} unsure** · "
-               f"{len(views)} card views · {errors} console errors")
-    if checks:
-        summary += f" · checks {len(checks) - len(failed)}/{len(checks)}"
-    out = [summary, ""]
-    if notes:
-        out += ["### Checked by a reviewer\n", notes.strip(), ""]
-    if checks:
-        out += _checks_section(checks, failed)
-    # The agent's own top heading would compete with ours; demote its headings one level.
-    out += _details("<b>Agent report</b>", [re.sub(r"^(#{1,5}) ", r"#\1 ", report, flags=re.M)], open_=not notes)
-    return out
-
-
 def build(run: Path, cfg: Config, plugin: Plugin, scrubber: Scrubber, notes: str | None = None, *,
           artifact_url: str | None = None, run_url: str | None = None,
           screenshot_urls: dict[str, str] | None = None) -> str:
@@ -151,8 +118,12 @@ def build(run: Path, cfg: Config, plugin: Plugin, scrubber: Scrubber, notes: str
     if data:
         reports.check_evidence(data, reports.screenshots(run, records))
         out += _template(data, checks, failed, errors, notes, {**(screenshot_urls or {}), None: artifact_url})
-    else:
-        out += _free_text((run / "report.md").read_text().strip(), checks, failed, views, errors, notes)
+    else:  # nothing was recorded; report.md says why
+        report = (run / "report.md").read_text() if (run / "report.md").exists() else ""
+        reason = next((line for line in report.splitlines() if line and not line.startswith("#")), "No report.")
+        out += [f"**No results.** {reason}", ""]
+        if checks:
+            out += _checks_section(checks, failed)
 
     where = f"[the run's artifact]({artifact_url})" if artifact_url else f"the run's artifact (`{run.name}`)"
     if run_url:

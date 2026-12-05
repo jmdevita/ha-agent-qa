@@ -65,15 +65,13 @@ not record something as passed unless you observed it."""
 
 
 FINISH_NOW = "Few steps left: record any result you have not recorded yet, then call finish."
-WRAP_UP = ("Testing has ended: the step limit is reached. No more testing tools are available. If you \
-observed a behaviour and have not recorded it, call record_result for it now. Then call finish with \
-your summary; anything you did not get to belongs in not_tested with the reason.")
-CLOSING = ("record_result", "finish")  # what the model may still call once testing has ended
-CLOSING_TURNS = 3
+WRAP_UP = ("Testing has ended: the step limit is reached. This is your last reply, and only record_result and \
+finish are available. In this one reply, call record_result for any behaviour you observed but have not recorded, \
+then call finish with your summary; anything you did not get to belongs in not_tested with the reason.")
+CLOSING = ("record_result", "finish")  # what the model may still call in the wrap-up turn
 CUT_OFF = ("Your reply was cut off while you were still deliberating. Do not work it out again. Call \
 record_result for the behaviour you were on: UNSURE, with the values that disagree, if you \
 could not settle it. Then carry on, or call finish.")
-BOOKKEEPING = {"plan", "record_result", "finish"}  # ledger and report replies are not counted as steps
 
 
 def system_prompt(cfg: Config, plugin: Plugin) -> str:
@@ -146,23 +144,16 @@ async def run(cfg: Config, plugin: Plugin, *, base: str, brief: str | None, max_
         max_tokens = int(os.environ.get("AGENT_MAX_TOKENS") or 16000)
         failure = None
 
-        used, step, warned, closing = 0, -1, False, 0
-        while True:
-            if not closing and (used >= max_steps or step + 1 >= max_steps * 3):
-                # Out of testing steps. The report is not a testing step: the model still gets to
-                # record what it was on and write its summary, with only those two tools on offer.
-                closing = 1
-                schemas = [s for s in schemas if s["function"]["name"] in CLOSING]
-                messages.append({"role": "user", "content": WRAP_UP})
-                print(f"[{step + 1}] step limit reached; asking for the report", flush=True)
-            elif closing:
-                if closing >= CLOSING_TURNS:
-                    break
-                closing += 1
-            step += 1
+        # Every model reply is a step. After max_steps comes one wrap-up turn in which only
+        # record_result and finish are offered, so what the model was on still gets recorded.
+        for step in range(max_steps + 1):
             ctx.step = step
-            if not closing and used >= max_steps - 3 and not warned:
-                warned = True
+            closing = step == max_steps
+            if closing:
+                schemas = [sc for sc in schemas if sc["function"]["name"] in CLOSING]
+                messages.append({"role": "user", "content": WRAP_UP})
+                print(f"[{step}] step limit reached; asking for the report", flush=True)
+            elif step == max_steps - 3:
                 messages.append({"role": "user", "content": FINISH_NOW})
             try:
                 async with ctx.http.post(f"{base_url}/chat/completions", headers=headers, timeout=timeout,
@@ -184,7 +175,6 @@ async def run(cfg: Config, plugin: Plugin, *, base: str, brief: str | None, max_
             messages.append(msg)
             record({"step": step, "assistant": msg})
             if not reply.get("tool_calls"):
-                used += 1
                 cut = choice.get("finish_reason") == "length"
                 if cut:
                     print(f"[{step}] reply cut off at {max_tokens} tokens", flush=True)
@@ -193,8 +183,6 @@ async def run(cfg: Config, plugin: Plugin, *, base: str, brief: str | None, max_
                                  "Use the tools to keep testing, or call finish with your report."})
                 continue
             images = []
-            if any(call["function"]["name"] not in BOOKKEEPING for call in reply["tool_calls"]):
-                used += 1
             for call in reply["tool_calls"]:
                 name, raw = call["function"]["name"], call["function"].get("arguments") or "{}"
                 params = None
@@ -221,7 +209,7 @@ async def run(cfg: Config, plugin: Plugin, *, base: str, brief: str | None, max_
 
         if not failure and not ctx.final:
             failure = "the agent reached the step limit and did not call finish when asked for its report"
-        if not ctx.final and any(e["result"] for e in ctx.ledger):  # keep what was recorded
+        if not ctx.final and ctx.ledger:  # keep what was planned and recorded
             ctx.final = reports.from_ledger(ctx.ledger, f"No summary: {failure}. The results below were "
                                                         "recorded during the run, before it ended.")
         checks = await run_checks(ctx, plugin)
@@ -232,14 +220,12 @@ async def run(cfg: Config, plugin: Plugin, *, base: str, brief: str | None, max_
         (out / "checks.json").write_text(json.dumps(checks, indent=2))
         (out / "meta.json").write_text(json.dumps({
             "model": model, "commit": commit, "base": base, "ha_version": ha_version, "domain": cfg.domain,
-            "steps": used, "max_steps": max_steps, "vision": vision, "container_tz": ctx.state.get("container_tz"),
+            "steps": step + 1, "max_steps": max_steps, "vision": vision, "container_tz": ctx.state.get("container_tz"),
         }, indent=2))
-        if ctx.final and "text" not in ctx.final:
+        if ctx.final:
             reports.check_evidence(ctx.final, reports.screenshots(out, reports.load_transcript(out)))
             (out / "report.json").write_text(ctx.scrubber.secrets_only(json.dumps(ctx.final, indent=2)))
             text = reports.render(ctx.final)
-        elif ctx.final:  # the model sent free text instead of the parts
-            text = ctx.final["text"]
         else:
             text = f"# No report\nNothing was recorded: {failure}.\n"
         (out / "report.md").write_text(ctx.scrubber.secrets_only(text))

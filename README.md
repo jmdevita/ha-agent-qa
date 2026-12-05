@@ -160,7 +160,7 @@ Results are collected in a ledger that the core owns, as the run goes, not writt
 2. `record_result`: as soon as a behaviour is tested, the agent records what it observed, `PASS`, `FAIL` or `UNSURE`, and optionally the `view_card` screenshot that shows it.
 3. `finish`: a summary of two or three sentences, other findings, and what could not be tested.
 
-The ledger is saved as `results.json` each time it changes, so a run that times out or is cut off keeps what it recorded and still gets a comment. A planned behaviour with no recorded result is listed under "Could not test", never as passed. Replies that only write to the ledger do not count against `max_steps`. Neither does the report: when the limit is reached, testing stops and the model is asked, with only `record_result` and `finish` on offer, to record what it was on and write its summary. At the end the ledger becomes `report.json`, laid out as `report.md`.
+The ledger is saved as `results.json` each time it changes, so a run that times out or is cut off keeps what it recorded and still gets a comment. A planned behaviour with no recorded result is listed under "Could not test", never as passed. Every model reply counts as one step against `max_steps`. When the limit is reached, the model gets one last reply with only `record_result` and `finish` on offer, to record what it was on and write its summary. At the end the ledger becomes `report.json`, laid out as `report.md`.
 
 `comment` puts them into one template, the same for every integration, in this order:
 
@@ -175,7 +175,7 @@ The ledger is saved as `results.json` each time it changes, so a run that times 
 | Failed, as a table with reproduction data | Open |
 | Other findings | Collapsed |
 
-Empty parts are left out. The summary and the results are the model's own claims; only the harness checks are deterministic. If a model skips the ledger and sends free text, there is no `report.json` and the text is shown as written in one open section.
+Empty parts are left out. The summary and the results are the model's own claims; only the harness checks are deterministic. The ledger is the only source of results: if nothing was recorded, the comment says why and shows the harness checks.
 
 **Screenshots.** A result can name the `view_card` screenshot that shows it. The core keeps the name only if that file exists in the run, so an invented name is dropped; it cannot tell whether the picture shows what the model says. In the tables the name is a link when `comment` is told where things were uploaded:
 

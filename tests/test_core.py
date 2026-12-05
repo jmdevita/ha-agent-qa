@@ -4,7 +4,6 @@ from pathlib import Path
 from typing import Literal
 
 from ha_agent_qa import tool
-from ha_agent_qa.comment import result_counts
 from ha_agent_qa.plugin import collect, tool_schema
 from ha_agent_qa.safety import Scrubber, find_secrets, scan_log
 
@@ -84,11 +83,6 @@ def test_find_secrets_reports_no_values():
     assert "my-secret-1" not in str(hits)
 
 
-def test_result_counts():
-    report = "| Setup | Expected | Observed | Result |\n|---|---|---|---|\n| a | b | c | PASS |\n| a | b | c | **FAIL** |\n| PASS | b | c | UNSURE |"
-    assert result_counts(report) == {"PASS": 1, "FAIL": 1, "UNSURE": 1}
-
-
 def test_filter_diff_keeps_watched_paths():
     from ha_agent_qa.session import filter_diff
 
@@ -154,38 +148,47 @@ def test_ledger():
     assert data["results"][0]["step"] == 7
 
 
-def _report():
-    from ha_agent_qa.report import normalize
+def _ledger_report(rows, summary="s", findings=None, not_tested=None):
+    """A report built the only way the agent can build one: plan, record, finish."""
+    from ha_agent_qa.report import add_planned, from_ledger, record
 
-    return normalize(
-        summary="Works, except one case.",
-        results=[
-            {"behaviour": "A", "setup": "s", "expected": "e", "observed": "o", "result": "pass"},
+    ledger = []
+    add_planned(ledger, [{"behaviour": r["behaviour"], "expected": r.get("expected", "e")} for r in rows])
+    for entry, r in zip(ledger, rows):
+        if r.get("result"):
+            record(ledger, entry["id"], r["result"], r.get("observed", "o"), r.get("setup"), r.get("repro"),
+                   r.get("evidence"))
+    return from_ledger(ledger, summary, findings, not_tested)
+
+
+def _report():
+    return _ledger_report(
+        [
+            {"behaviour": "A", "setup": "s", "expected": "e", "observed": "o", "result": "PASS"},
             {"behaviour": "B", "expected": "5 Dec", "observed": "May 12", "result": "FAIL", "repro": '{"d": 1}'},
-            {"behaviour": "C", "expected": "e", "observed": "tool broke", "result": "PASS / see bug"},
-            {"behaviour": "D", "expected": "e", "observed": "o", "result": "maybe"},
-            "not a dict",
+            {"behaviour": "D", "expected": "e", "observed": "o", "result": "UNSURE"},
         ],
+        summary="Works, except one case.",
         findings=[{"title": "Odd padding", "detail": "2026/5/19"}, "plain text finding", {}],
         not_tested=[{"behaviour": "restart", "reason": "not claimed by the change"}, ""],
     )
 
 
-def test_report_normalize():
+def test_from_ledger_tidies_finish_arguments():
     import pytest
 
-    from ha_agent_qa.report import counts, normalize
+    from ha_agent_qa.report import add_planned, counts, from_ledger
 
     data = _report()
-    assert [r["result"] for r in data["results"]] == ["PASS", "FAIL", "PASS", "UNSURE"]  # unreadable is not a pass
-    assert counts(data) == {"PASS": 2, "FAIL": 1, "UNSURE": 1}
+    assert counts(data) == {"PASS": 1, "FAIL": 1, "UNSURE": 1}
     assert [f["title"] for f in data["findings"]] == ["Odd padding", "plain text finding"]
     assert data["not_tested"] == [{"behaviour": "restart", "reason": "not claimed by the change"}]
-    assert normalize(report="# free text") == {"text": "# free text"}
-    with pytest.raises(ValueError):
-        normalize(summary="nothing tested")
-    with pytest.raises(ValueError):
-        normalize(results=[{"behaviour": "A", "result": "PASS"}])
+    ledger = []
+    add_planned(ledger, [{"behaviour": "A", "expected": "e"}])
+    nothing = from_ledger(ledger, "Ran out of steps.")  # accepted: everything planned is listed as not tested
+    assert nothing["results"] == [] and nothing["not_tested"][0]["behaviour"] == "A"
+    with pytest.raises(ValueError, match="summary"):
+        _ledger_report([{"behaviour": "A", "result": "PASS"}], summary="")
 
 
 def _run(tmp_path, checks, data=None, text=None):
@@ -212,9 +215,9 @@ def test_comment_template(tmp_path):
     # Summary, verdict, checks, passed, could not test, failed: in that order, failed open.
     order = [out.index(s) for s in (
         "Works, except one case.",
-        "**Verdict:** ❌ 1 behaviour failed · 2 passed · 2 could not be tested · harness checks 1/1",
+        "**Verdict:** ❌ 1 behaviour failed · 1 passed · 2 could not be tested · harness checks 1/1",
         "<details><summary><b>Harness checks</b> 1/1</summary>",
-        "<details><summary><b>✅ Passed (2)</b>",
+        "<details><summary><b>✅ Passed (1)</b>",
         "<details><summary><b>❓ Could not test (2)</b>",
         "<details open><summary><b>❌ Failed (1)</b>",
         "<b>🔎 Other findings (2)</b>")]
@@ -227,51 +230,45 @@ def test_comment_template(tmp_path):
     assert "<details open><summary><b>Harness checks</b> 0/1" in failing
 
 
-def test_untested_reason_is_split_from_a_plain_sentence():
-    from ha_agent_qa.report import _untested, normalize, untested
+def test_untested_without_a_reason():
+    from ha_agent_qa.report import untested
 
-    assert _untested("Restore across a restart (not exercised; the change does not touch it).") == {
-        "behaviour": "Restore across a restart", "reason": "not exercised; the change does not touch it"}
-    assert _untested("The handed-between-carriers case — not set up as a scenario.") == {
-        "behaviour": "The handed-between-carriers case", "reason": "not set up as a scenario"}
-    assert _untested({"behaviour": "X", "reason": "no data"}) == {"behaviour": "X", "reason": "no data"}
-    data = normalize(summary="s", results=[{"behaviour": "A", "expected": "e", "observed": "o", "result": "PASS"}],
-                     not_tested=["Just a sentence"])
-    assert untested(data)[0]["reason"] == "No reason given"  # the column is never blank
+    data = _ledger_report([{"behaviour": "A", "result": "PASS"}], not_tested=["Just a sentence"])
+    assert untested(data)[0] == {"behaviour": "Just a sentence", "reason": "No reason given", "evidence": ""}
 
 
 def test_verdict():
-    from ha_agent_qa.report import normalize, verdict
+    from ha_agent_qa.report import verdict
 
     row = {"behaviour": "A", "expected": "e", "observed": "o"}
-    ok = normalize(summary="s", results=[{**row, "result": "PASS"}])
+    ok = _ledger_report([{**row, "result": "PASS"}])
     assert verdict(ok).startswith("**Verdict:** ✅ All 1 behaviour tested passed")
     assert "❌ 1 harness check failed" in verdict(ok, [{"status": "fail"}])
-    unsure = normalize(summary="s", results=[{**row, "result": "PASS"}, {**row, "result": "UNSURE"}])
+    unsure = _ledger_report([{**row, "result": "PASS"}, {**row, "behaviour": "B", "result": "UNSURE"}])
     assert "⚠️ Nothing failed, but 1 behaviour could not be tested" in verdict(unsure)
+    assert verdict(_ledger_report([{**row, "result": None}])).startswith("**Verdict:** ⚠️ Nothing was tested")
 
 
 def test_comment_template_all_pass_has_no_empty_sections(tmp_path):
-    from ha_agent_qa.report import normalize
-
-    data = normalize(summary="All good.", results=[{"behaviour": "A", "expected": "e", "observed": "o",
-                                                    "result": "PASS"}])
+    data = _ledger_report([{"behaviour": "A", "expected": "e", "observed": "o", "result": "PASS"}],
+                          summary="All good.")
     out = _run(tmp_path, [], data)
     for absent in ("Failed", "Could not test", "Other findings", "Harness checks"):
         assert absent not in out
     assert "<details><summary><b>✅ Passed (1)</b>" in out
 
 
-def test_comment_free_text_report(tmp_path):
-    out = _run(tmp_path, [], text="# Report\n| a | PASS |\n| b | FAIL |")
-    assert "**1 pass** · **1 fail** · **0 unsure**" in out
-    assert "<details open><summary><b>Agent report</b></summary>" in out and "## Report" in out
+def test_comment_without_results(tmp_path):
+    check = {"name": "c", "description": "No errors.", "status": "pass", "detail": ""}
+    out = _run(tmp_path, [check], text="# No report\nNothing was recorded: the model request failed at step 2.\n")
+    assert "**No results.** Nothing was recorded: the model request failed at step 2." in out
+    assert "<b>Harness checks</b> 1/1" in out
 
 
 def test_evidence_must_be_a_screenshot_of_the_run(tmp_path):
     import json
 
-    from ha_agent_qa.report import check_evidence, normalize, screenshots
+    from ha_agent_qa.report import check_evidence, screenshots
 
     (tmp_path / "02-rules.png").write_bytes(b"png")
     records = [
@@ -280,7 +277,7 @@ def test_evidence_must_be_a_screenshot_of_the_run(tmp_path):
     ]
     (tmp_path / "transcript.jsonl").write_text("\n".join(json.dumps(r) for r in records))
     row = {"behaviour": "b", "expected": "e", "observed": "o"}
-    data = normalize(summary="s", results=[
+    data = _ledger_report([
         {**row, "result": "FAIL", "evidence": "02-rules.png"},
         {**row, "result": "UNSURE", "evidence": "runs/02-rules"},   # folder and missing extension are tolerated
         {**row, "result": "FAIL", "evidence": "03-gone.png"},       # named in the transcript, not on disk
@@ -304,7 +301,7 @@ def test_screenshot_links(tmp_path):
 
     from ha_agent_qa import Plugin
     from ha_agent_qa.comment import build
-    from ha_agent_qa.report import evidence_order, normalize
+    from ha_agent_qa.report import evidence_order
 
     for name in ("01-a.png", "02-b.png"):
         (tmp_path / name).write_bytes(b"png")
@@ -312,8 +309,8 @@ def test_screenshot_links(tmp_path):
                for i, n in enumerate(("01-a.png", "02-b.png"))]
     (tmp_path / "transcript.jsonl").write_text("\n".join(json.dumps(r) for r in records))
     row = {"behaviour": "b", "expected": "e", "observed": "o"}
-    data = normalize(summary="s", results=[{**row, "result": "PASS", "evidence": "01-a.png"},
-                                           {**row, "result": "FAIL", "evidence": "02-b.png"}])
+    data = _ledger_report([{**row, "result": "PASS", "evidence": "01-a.png"},
+                           {**row, "result": "FAIL", "evidence": "02-b.png"}])
     assert evidence_order(data) == ["02-b.png", "01-a.png"]  # failed first
     (tmp_path / "report.json").write_text(json.dumps(data))
     out = build(tmp_path, SimpleNamespace(marker="<!-- m -->"), Plugin(None), Scrubber([]),
