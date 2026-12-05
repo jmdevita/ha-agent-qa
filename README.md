@@ -112,7 +112,8 @@ from ha_agent_qa import Plugin, tool, check
 class ParcelPlugin(Plugin):
     card_tag = "parcelapp-card"          # the custom card view_card reads and expands
 
-    def dashboard(self):                 # Lovelace config; without one there is no view_card
+    def dashboard(self, entities=None):  # Lovelace config; without one there is no view_card. At bootstrap
+                                         # entities is the entity registry, for ids that depend on the data
         return {"views": [{"path": "parcels", "cards": [{"type": "custom:parcelapp-card"}]}]}
 
     @tool
@@ -140,9 +141,9 @@ class ParcelPlugin(Plugin):
 
 ### Generic tools
 
-`read_change`, `plan`, `set_profile`, `set_timezone`, `get_sensors`, `view_card`, `refresh_and_settle`, `capture_events`, `set_log_level`, `read_log`, `restart_ha`, `reload_entry`, `record_result`, `finish`.
+`read_change`, `plan`, `set_profile`, `set_timezone`, `get_sensors`, `view_card`, `refresh_and_settle`, `capture_events`, `set_log_level`, `read_log`, `call_service`, `add_automation`, `restart_ha`, `reload_entry`, `record_result`, `finish`.
 
-`set_profile` checks the browser page afterwards and fails if the page does not use what was saved. It refuses a language the frontend has no translation for (such as `en-AU`), because the page would silently fall back to `en`. `view_card` says when a screenshot is identical to an earlier one, so a setting that never reached the page is not mistaken for a pass. `read_log` returns the integration's log entries from the run with secrets removed; `set_log_level` turns on its debug or info logging first.
+`set_profile` checks the browser page afterwards and fails if the page does not use what was saved. It refuses a language the frontend has no translation for (such as `en-AU`), because the page would silently fall back to `en`. `view_card` says when a screenshot is identical to an earlier one, so a setting that never reached the page is not mistaken for a pass. `read_log` returns the integration's log entries from the run with secrets removed; `set_log_level` turns on its debug or info logging first. `call_service` calls any service (the integration's own included); `add_automation` creates and loads an automation, for example on one of the integration's device triggers. The generated `configuration.yaml` includes `automations.yaml`, `scripts.yaml` and `scenes.yaml` as a fresh install does. `view_card` reads text through nested shadow roots, so built-in cards (markdown, entities, tiles) read as they look.
 
 ### Harness checks
 

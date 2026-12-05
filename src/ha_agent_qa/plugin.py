@@ -75,8 +75,14 @@ class Plugin:
         if flow.get("type") != "create_entry":
             raise RuntimeError(f"config flow did not finish: {flow}")
 
-    def dashboard(self) -> dict | None:
-        """Lovelace config for the test dashboard, or None for no dashboard."""
+    def dashboard(self, entities: list[dict] | None = None) -> dict | None:
+        """Lovelace config for the test dashboard, or None for no dashboard.
+
+        ``entities`` is the integration's entity registry (``entity_id``,
+        ``unique_id``, ``original_name``, ...) when bootstrap builds the
+        dashboard, so cards can name entities whose ids depend on the data.
+        Elsewhere it is None and only the view's ``path`` is used. A
+        ``dashboard(self)`` without the argument also works."""
         return None
 
     def prompt_notes(self) -> str:
@@ -243,3 +249,10 @@ def tool_schema(name: str, fn: Callable) -> dict:
     if required:
         parameters["required"] = required
     return {"name": name, "description": description, "parameters": parameters}
+
+
+def plugin_dashboard(plugin: Plugin, entities: list[dict] | None = None) -> dict | None:
+    """Call ``plugin.dashboard``, passing ``entities`` only if it takes them."""
+    if entities is not None and len(inspect.signature(plugin.dashboard).parameters) >= 1:
+        return plugin.dashboard(entities)
+    return plugin.dashboard()
