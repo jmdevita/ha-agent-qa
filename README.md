@@ -135,9 +135,9 @@ class ParcelPlugin(Plugin):
 ```
 
 - **`@tool`** methods become tools for the agent. The JSON schema comes from the type hints (`str`, `int`, `float`, `bool`, `list[...]`, `dict`, `Literal[...]`, `X | None`) and the docstring (description, then a Google-style `Args:` section).
-- **`@check`** methods run after the agent, without the model. Pass by returning nothing; fail with an `assert` or by returning a message.
+- **`@check`** methods run after the agent, without the model. Pass by returning nothing; fail with an `assert` or by returning a message; return `{"passed": True, "detail": "..."}` to pass with a note.
 - **Override when needed:** `add_entry(ctx)` for multi-step config flows, `prompt_notes()`, `before_refresh(ctx)` / `is_settled(ctx, marker)` to say when a refresh has landed (default: entity states stop changing), `scrub(text)`, and the hooks `on_up`, `on_bootstrap`, `on_run_start`, `on_run_end`, `on_down`.
-- **`ctx`** gives `ctx.ha.rest(...)`, `ctx.ha.ws(...)`, `ctx.fetch(method, url, body)`, `ctx.url(name)`, `ctx.entities()`, `ctx.sensors()`, `ctx.refresh()`, `ctx.cfg` and `ctx.state`.
+- **`ctx`** gives `ctx.ha.rest(...)`, `ctx.ha.ws(...)`, `ctx.fetch(method, url, body)`, `ctx.url(name)`, `ctx.entities()`, `ctx.sensors()`, `ctx.refresh()`, `ctx.cfg` and `ctx.state`. A tool that makes an API fail on purpose calls `ctx.expect_errors(True)` before and `ctx.expect_errors(False)` once it is cleared; the `ha_log_errors` check then reports errors logged in between without failing the run (see the Parcel example's `set_api_failure`).
 
 ### Generic tools
 

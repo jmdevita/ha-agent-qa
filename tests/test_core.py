@@ -1,6 +1,8 @@
 """Unit tests for the parts that need no Docker: schemas, scrubbing, log scan, comment counts."""
 
+import asyncio
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Literal
 
 from ha_agent_qa import tool
@@ -451,3 +453,28 @@ def test_call_service_names_what_exists():
     with pytest.raises(ValueError, match=r"Services in etsyapp: fire_test_event, refresh"):
         call("etsyapp", "nope")
     assert call("etsyapp", "refresh") == [] and calls[-1] == ("POST", "/api/services/etsyapp/refresh")
+
+
+def test_expected_errors_window(monkeypatch):
+    from ha_agent_qa import stack
+    from ha_agent_qa.session import CoreChecks, Session
+
+    error = ("2026-12-05 06:42:22.421 ERROR (MainThread) [custom_components.parcelapp.coordinator] "
+             "Error fetching data: 500")
+    info = "2026-12-05 06:42:20.000 INFO (MainThread) [homeassistant.core] fine"
+    log = [info]
+    monkeypatch.setattr(stack, "ha_logs", lambda cfg, since=None: "\n".join(log))
+    ctx = Session.__new__(Session)
+    ctx.cfg = SimpleNamespace(domain="parcelapp")
+    ctx.started, ctx.expected = 0, []
+    ctx.scrubber = Scrubber([])
+
+    ctx.expect_errors(True)
+    log.append(error)
+    ctx.expect_errors(False)
+    result = asyncio.run(CoreChecks().ha_log_errors(ctx))
+    assert result == {"passed": True, "detail": "1 error(s) logged while a failure was forced on purpose were not counted."}
+
+    log.append(error)  # after the window: a real error
+    result = asyncio.run(CoreChecks().ha_log_errors(ctx))
+    assert isinstance(result, str) and result.startswith("1 error(s) from the integration")

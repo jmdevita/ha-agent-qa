@@ -27,8 +27,9 @@ on:
         required: true
         type: string
       max_steps:
+        description: "Step limit for the agent; 0 (the default) uses [agent] max_steps from qa.toml"
         type: number
-        default: 40
+        default: 0
     secrets:
       AGENT_BASE_URL:
         required: false

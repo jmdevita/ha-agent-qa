@@ -81,8 +81,12 @@ class ParcelPlugin(Plugin):
         Args:
             status: HTTP status for every call, or 0 to clear the failure
         """
+        if status:
+            ctx.expect_errors(True)  # errors logged while it fails are on purpose, not a failed run
         result = await ctx.fetch("POST", f"{ctx.url('fake')}/_admin/fail", {"status": status or None})
         await ctx.refresh()
+        if not status:
+            ctx.expect_errors(False)
         return result
 
     # Checks

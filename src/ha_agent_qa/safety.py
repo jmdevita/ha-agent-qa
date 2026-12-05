@@ -78,12 +78,15 @@ class Scrubber:
 
 def scan_log(log: str, domain: str) -> dict:
     """Errors in an HA log. ``integration`` holds those logged by, or with a
-    traceback through, ``custom_components.<domain>``."""
+    traceback through, ``custom_components.<domain>``; ``integration_lines``
+    the line number (from 0) each of them starts on."""
     needle = f"custom_components.{domain}"
     path_needle = f"custom_components/{domain}"
     integration: list[str] = []
+    lines: list[int] = []
     other = 0
     current: list[str] | None = None  # lines of the error being read
+    start = 0
 
     def flush():
         nonlocal other, current
@@ -92,23 +95,24 @@ def scan_log(log: str, domain: str) -> dict:
         block = "\n".join(current)
         if needle in block or path_needle in block:
             integration.append(block[:1500])
+            lines.append(start)
         else:
             other += 1
         current = None
 
-    for line in log.splitlines():
+    for number, line in enumerate(log.splitlines()):
         match = LOG_LINE.match(line)
         if match:
             flush()
             if match.group(1) in ("ERROR", "CRITICAL"):
-                current = [line]
+                current, start = [line], number
         elif current is not None:
             if re.match(r"^\d{4}-\d{2}-\d{2} ", line):
                 flush()
             else:
                 current.append(line)
     flush()
-    return {"integration": integration, "other": other}
+    return {"integration": integration, "integration_lines": lines, "other": other}
 
 
 def leak_check(paths: list, secrets: list[str]) -> list[str]:

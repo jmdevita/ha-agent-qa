@@ -120,8 +120,24 @@ class Session:
         self.final: dict | None = None  # the report, once finish accepts it
         self.ledger: list[dict] = []  # planned behaviours and their recorded results
         self.step = 0  # the agent's current step, for the ledger
+        self.expected: list[list] = []  # [first, end) log lines where errors were forced on purpose
         self.scrubber = safety.Scrubber(safety.secret_values(cfg, self.state), cfg.scrub, plugin.scrub)
         self._pw = self._browser = self._page = None
+
+    def expect_errors(self, on: bool = True):
+        """Say that errors the integration logs from now on are expected (on) or
+        no longer (off). A plugin tool that makes an API fail on purpose calls
+        this, so ha_log_errors reports those errors without failing the run."""
+        mark = len(stack.ha_logs(self.cfg, since=self.started).splitlines())
+        open_ = bool(self.expected) and self.expected[-1][1] is None
+        if on and not open_:
+            self.expected.append([mark, None])
+        elif not on and open_:
+            self.expected[-1][1] = mark
+
+    def is_expected(self, line: int) -> bool:
+        """Whether a log line falls in a window set with expect_errors."""
+        return any(first <= line and (end is None or line < end) for first, end in self.expected)
 
     async def __aenter__(self):
         self.http = aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=60))
@@ -500,12 +516,18 @@ class CoreChecks:
 
     @check
     async def ha_log_errors(self, ctx: Session):
-        """The integration logged no errors during the run."""
+        """The integration logged no errors during the run, apart from those while a failure was forced on purpose."""
         log = ANSI.sub("", stack.ha_logs(ctx.cfg, since=ctx.started))
         found = safety.scan_log(log, ctx.cfg.domain)
-        if found["integration"]:
-            first = ctx.scrubber.public(found["integration"][0])
-            return f"{len(found['integration'])} error(s) from the integration. First:\n{first}"
+        errors = list(zip(found["integration"], found["integration_lines"]))
+        real = [e for e, line in errors if not ctx.is_expected(line)]
+        expected = len(errors) - len(real)
+        note = f"{expected} error(s) logged while a failure was forced on purpose were not counted."
+        if real:
+            first = ctx.scrubber.public(real[0])
+            return f"{len(real)} error(s) from the integration. First:\n{first}" + (f"\n{note}" if expected else "")
+        if expected:
+            return {"passed": True, "detail": note}
 
     @check
     async def ha_log_secrets(self, ctx: Session):

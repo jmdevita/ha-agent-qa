@@ -118,9 +118,13 @@ async def run_checks(ctx: Session, plugin: Plugin) -> list[dict]:
             entry = {"name": name, "description": " ".join((fn.__doc__ or "").split())}
             try:
                 outcome = await fn(ctx)
-                failed = isinstance(outcome, str) or outcome is False
-                entry.update(status="fail" if failed else "pass",
-                             detail=outcome if isinstance(outcome, str) else "")
+                if isinstance(outcome, dict):  # {"passed": bool, "detail": str}
+                    entry.update(status="pass" if outcome.get("passed", True) else "fail",
+                                 detail=str(outcome.get("detail", "")))
+                else:
+                    failed = isinstance(outcome, str) or outcome is False
+                    entry.update(status="fail" if failed else "pass",
+                                 detail=outcome if isinstance(outcome, str) else "")
             except AssertionError as err:
                 entry.update(status="fail", detail=str(err) or "assertion failed")
             except Exception as err:  # a broken check is not a failed check
