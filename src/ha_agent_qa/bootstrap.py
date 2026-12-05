@@ -3,6 +3,7 @@ entry, its entities, and a dashboard of its own."""
 
 from __future__ import annotations
 
+from .plugin import plugin_dashboard
 from .session import Session
 
 
@@ -27,7 +28,7 @@ async def bootstrap(ctx: Session) -> None:
         print(f"Enabled {len(disabled)} entities that are off by default")
 
     # A dashboard of its own: HA's default overview is generated and may change.
-    dashboard = ctx.plugin.dashboard()
+    dashboard = plugin_dashboard(ctx.plugin, await ctx.entities())
     if dashboard:
         existing = await ha.ws("lovelace/dashboards/list")
         if not any(d["url_path"] == cfg.dashboard_path for d in existing):

@@ -404,3 +404,22 @@ def test_read_log_filters_entries(monkeypatch):
 def test_comment_footer_says_artifacts_need_a_login(tmp_path):
     out = _run(tmp_path, [], _ledger_report([{"behaviour": "A", "result": "PASS"}]))
     assert "(signed-in GitHub users only)" in out
+
+
+def test_plugin_dashboard_passes_entities_only_when_accepted():
+    from ha_agent_qa import Plugin
+    from ha_agent_qa.plugin import plugin_dashboard
+
+    class Old(Plugin):
+        def dashboard(self):
+            return {"views": [{"path": "p"}]}
+
+    class New(Plugin):
+        def dashboard(self, entities=None):
+            return {"ids": [e["entity_id"] for e in entities or []]}
+
+    ents = [{"entity_id": "sensor.shop_orders"}]
+    assert plugin_dashboard(Old(None), ents) == {"views": [{"path": "p"}]}
+    assert plugin_dashboard(New(None), ents) == {"ids": ["sensor.shop_orders"]}
+    assert plugin_dashboard(New(None)) == {"ids": []}  # outside bootstrap: no entities
+    assert plugin_dashboard(Plugin(None), ents) is None

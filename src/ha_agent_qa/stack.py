@@ -32,6 +32,12 @@ DEFAULT_CONFIGURATION = """\
 # API at bootstrap so they stay changeable during a run.
 default_config:
 
+# As on a fresh install, so automations, scripts and scenes created through the
+# API (or by the agent) are saved and loaded.
+automation: !include automations.yaml
+script: !include scripts.yaml
+scene: !include scenes.yaml
+
 logger:
   default: warning
   logs:
@@ -80,6 +86,9 @@ def _prepare_workdir(cfg: Config) -> Path:
     config_dir = cfg.workdir / "ha-config"
     config_dir.mkdir(exist_ok=True)
     (config_dir / "configuration.yaml").write_text(DEFAULT_CONFIGURATION.format(domain=cfg.domain))
+    for name, empty in (("automations.yaml", "[]\n"), ("scripts.yaml", ""), ("scenes.yaml", "")):
+        if not (config_dir / name).exists():  # HA writes to these; keep what a running stack saved
+            (config_dir / name).write_text(empty)
     if cfg.ha_config_dir:  # the repo's seeds: configuration.yaml, .storage/, helpers, ...
         shutil.copytree(cfg.ha_config_dir, config_dir, dirs_exist_ok=True)
     return config_dir

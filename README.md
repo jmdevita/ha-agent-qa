@@ -11,17 +11,17 @@ Each integration repo adds a small `tests/agent-qa/` folder: a `qa.toml`, a plug
 In the integration's repo:
 
 ```bash
-uvx --from git+https://github.com/jmdevita/ha-agent-qa@v0.1.2 ha-agent-qa install-browser   # once
-uvx --from git+https://github.com/jmdevita/ha-agent-qa@v0.1.2 ha-agent-qa up
-uvx --from git+https://github.com/jmdevita/ha-agent-qa@v0.1.2 ha-agent-qa bootstrap
+uvx --from git+https://github.com/jmdevita/ha-agent-qa@v0.1.3 ha-agent-qa install-browser   # once
+uvx --from git+https://github.com/jmdevita/ha-agent-qa@v0.1.3 ha-agent-qa up
+uvx --from git+https://github.com/jmdevita/ha-agent-qa@v0.1.3 ha-agent-qa bootstrap
 
 export AGENT_BASE_URL=http://<host>:11434/v1 AGENT_MODEL=<model>
-uvx --from git+https://github.com/jmdevita/ha-agent-qa@v0.1.2 ha-agent-qa run --brief pr.md
-uvx --from git+https://github.com/jmdevita/ha-agent-qa@v0.1.2 ha-agent-qa comment tests/agent-qa/.work/runs/<timestamp> > comment.md
-uvx --from git+https://github.com/jmdevita/ha-agent-qa@v0.1.2 ha-agent-qa down
+uvx --from git+https://github.com/jmdevita/ha-agent-qa@v0.1.3 ha-agent-qa run --brief pr.md
+uvx --from git+https://github.com/jmdevita/ha-agent-qa@v0.1.3 ha-agent-qa comment tests/agent-qa/.work/runs/<timestamp> > comment.md
+uvx --from git+https://github.com/jmdevita/ha-agent-qa@v0.1.3 ha-agent-qa down
 ```
 
-`uv tool install git+https://github.com/jmdevita/ha-agent-qa@v0.1.2` gives you a plain `ha-agent-qa` command instead.
+`uv tool install git+https://github.com/jmdevita/ha-agent-qa@v0.1.3` gives you a plain `ha-agent-qa` command instead.
 
 Needs Docker and uv. Any OpenAI-compatible endpoint works; set `AGENT_API_KEY` if it wants a key and `AGENT_VISION=1` to send screenshots to a vision model.
 
@@ -112,7 +112,8 @@ from ha_agent_qa import Plugin, tool, check
 class ParcelPlugin(Plugin):
     card_tag = "parcelapp-card"          # the custom card view_card reads and expands
 
-    def dashboard(self):                 # Lovelace config; without one there is no view_card
+    def dashboard(self, entities=None):  # Lovelace config; without one there is no view_card. At bootstrap
+                                         # entities is the entity registry, for ids that depend on the data
         return {"views": [{"path": "parcels", "cards": [{"type": "custom:parcelapp-card"}]}]}
 
     @tool
@@ -140,9 +141,9 @@ class ParcelPlugin(Plugin):
 
 ### Generic tools
 
-`read_change`, `plan`, `set_profile`, `set_timezone`, `get_sensors`, `view_card`, `refresh_and_settle`, `capture_events`, `set_log_level`, `read_log`, `restart_ha`, `reload_entry`, `record_result`, `finish`.
+`read_change`, `plan`, `set_profile`, `set_timezone`, `get_sensors`, `view_card`, `refresh_and_settle`, `capture_events`, `set_log_level`, `read_log`, `call_service`, `add_automation`, `restart_ha`, `reload_entry`, `record_result`, `finish`.
 
-`set_profile` checks the browser page afterwards and fails if the page does not use what was saved. It refuses a language the frontend has no translation for (such as `en-AU`), because the page would silently fall back to `en`. `view_card` says when a screenshot is identical to an earlier one, so a setting that never reached the page is not mistaken for a pass. `read_log` returns the integration's log entries from the run with secrets removed; `set_log_level` turns on its debug or info logging first.
+`set_profile` checks the browser page afterwards and fails if the page does not use what was saved. It refuses a language the frontend has no translation for (such as `en-AU`), because the page would silently fall back to `en`. `view_card` says when a screenshot is identical to an earlier one, so a setting that never reached the page is not mistaken for a pass. `read_log` returns the integration's log entries from the run with secrets removed; `set_log_level` turns on its debug or info logging first. `call_service` calls any service (the integration's own included); `add_automation` creates and loads an automation, for example on one of the integration's device triggers. The generated `configuration.yaml` includes `automations.yaml`, `scripts.yaml` and `scenes.yaml` as a fresh install does. `view_card` reads text through nested shadow roots, so built-in cards (markdown, entities, tiles) read as they look.
 
 ### Harness checks
 
@@ -162,7 +163,7 @@ Results are collected in a ledger that the core owns, as the run goes, not writt
 2. `record_result`: as soon as a behaviour is tested, the agent records what it observed, `PASS`, `FAIL` or `UNSURE`, and optionally the `view_card` screenshot that shows it.
 3. `finish`: a summary of two or three sentences, other findings, and what could not be tested.
 
-The ledger is saved as `results.json` each time it changes, so a run that times out or is cut off keeps what it recorded and still gets a comment. A planned behaviour with no recorded result is listed under "Could not test", never as passed. Every model reply counts as one step against `max_steps`. When the limit is reached, the model gets one last reply with only `record_result` and `finish` on offer, to record what it was on and write its summary. At the end the ledger becomes `report.json`, laid out as `report.md`.
+The ledger is saved as `results.json` each time it changes, so a run that times out or is cut off keeps what it recorded and still gets a comment. A planned behaviour with no recorded result is listed under "Could not test", never as passed. Every model reply counts as one step against `max_steps`. Five replies before the limit the model is told to stop starting tests. At the limit it gets a reply with only `record_result` and `finish` on offer, to record what it was on and write its summary, and if it still has not called `finish`, one last reply with `finish` alone. A tool call that returns exactly what the same tool returned before comes back with a note saying so, so a model going in circles is told to move on. At the end the ledger becomes `report.json`, laid out as `report.md`.
 
 `comment` puts them into one template, the same for every integration, in this order:
 
@@ -206,10 +207,18 @@ By default the container's clock zone is set far from HA's zone (`Pacific/Honolu
 
 Setup in the integration's repo:
 
-1. Create a GitHub Environment named `agent-qa` and give it required reviewers. This approval is the only gate, so the environment must not be left without reviewers.
-2. In that environment (not at repo level, so they are released only after an approval), add the secrets `AGENT_BASE_URL` (the model's public OpenAI-compatible URL) and `AGENT_API_KEY`, and the variable `AGENT_MODEL`.
-3. Allow the trigger. GitHub blocks `pull_request_target` in public repos by default, so add an Actions policy for the repo that explicitly allows it (see GitHub's "Governing execution of GitHub Actions workflows").
+1. Create a GitHub Environment named `agent-qa` and give it required reviewers. This approval is the only gate, so the environment must not be left without reviewers. Limit its deployment branches to the default branch: a `pull_request_target` run is checked against the default branch, so this keeps the secrets away from any other branch's workflow.
+2. In that environment (not at repo level, so they are released only after an approval), add the secrets `AGENT_BASE_URL` (the model's public OpenAI-compatible URL, ending in `/v1`) and `AGENT_API_KEY` (the key alone, without `Bearer`), and the variable `AGENT_MODEL`.
+3. Allow the trigger. GitHub blocks `pull_request_target` in public repos by default. In the repo's Settings > Actions > Policies, choose New policy > Import a ruleset and pick [`docs/ci/agent-qa-actions-policy.json`](docs/ci/agent-qa-actions-policy.json). It allows `pull_request_target` for `.github/workflows/agent-qa.yml` only and no other event for that workflow.
 4. Add the caller workflow, with a `paths` filter for the integration's folder. Pin it to a release tag or commit of this repo, never a branch, and pass the same value as `core_ref`.
+
+Steps 1 and 2 are one command, run from a checkout of this repo with `gh` logged in as a repo admin. It asks for the secrets without echoing them, and is safe to run again:
+
+```bash
+docs/ci/setup-repo.sh OWNER/REPO
+```
+
+GitHub has no API for Actions policies, so step 3 stays a manual import.
 
 How a run starts: every PR that touches the integration, and every push to one, starts a job that stops at "Waiting for review". A reviewer approves it from the PR page to test that commit; until then nothing runs and the job has no access to the model's URL or key. A newer push cancels the older job and waits again, so re-testing a fix is one approval. A job nobody approves stays pending and is marked failed after 30 days; it does not block merging unless you make it a required check. Draft PRs are skipped.
 

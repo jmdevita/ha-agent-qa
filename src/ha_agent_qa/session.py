@@ -38,6 +38,29 @@ EXPAND_ONE_JS = """(tag) => {
 }"""
 
 CARD_TEXT_JS = """(tag) => {
+  // What a person sees on each card. innerText stops at shadow roots, and
+  // Home Assistant's built-in cards nest them (ha-markdown, entity rows), so
+  // walk the rendered tree instead: shadow roots, slots, visible text only.
+  const SKIP = new Set(['STYLE', 'SCRIPT', 'TEMPLATE', 'svg', 'SVG', 'LINK', 'META']);
+  const INLINE = new Set(['inline', 'contents']);
+  const textOf = (node, out) => {
+    if (node.nodeType === Node.TEXT_NODE) { out.push(node.nodeValue); return; }
+    if (node.nodeType === Node.DOCUMENT_FRAGMENT_NODE) { node.childNodes.forEach((c) => textOf(c, out)); return; }
+    if (node.nodeType !== Node.ELEMENT_NODE || SKIP.has(node.tagName)) return;
+    const style = getComputedStyle(node);
+    if (style.display === 'none' || style.visibility === 'hidden') return;
+    if (node.tagName === 'SLOT') {
+      const assigned = node.assignedNodes({flatten: true});
+      (assigned.length ? assigned : [...node.childNodes]).forEach((c) => textOf(c, out));
+      return;
+    }
+    if (node.tagName === 'BR') { out.push('\\n'); return; }  // markdown soft breaks render as <br>
+    const block = !INLINE.has(style.display);
+    if (block) out.push('\\n');
+    // With a shadow root, the light children show only through its slots.
+    (node.shadowRoot ? node.shadowRoot.childNodes : node.childNodes).forEach((c) => textOf(c, out));
+    if (block) out.push('\\n');
+  };
   const found = [];
   const walk = (root) => {
     for (const el of root.querySelectorAll('*')) {
@@ -46,11 +69,10 @@ CARD_TEXT_JS = """(tag) => {
     }
   };
   walk(document);
-  // innerText of the rendered card: what a person sees, without styles or hidden parts
   return found.map((el) => {
-    const root = el.shadowRoot || el;
-    const card = tag === 'HA-CARD' ? el : (root.querySelector('ha-card') || root.firstElementChild || el);
-    return (card.innerText || '').replace(/[ \\t]+/g, ' ').replace(/\\s*\\n\\s*/g, '\\n').trim();
+    const out = [];
+    textOf(el, out);
+    return out.join('').replace(/[ \\t\\u00a0]+/g, ' ').replace(/\\s*\\n\\s*/g, '\\n').trim();
   });
 }"""
 
@@ -346,7 +368,7 @@ class CoreTools:
         texts = ["\n".join(e)[:3000] for e in entries]
         if contains:
             texts = [t for t in texts if contains.lower() in t.lower()]
-        shown = texts[-max(1, min(max_entries, 500)):]
+        shown = texts[-max(1, min(int(max_entries), 500)):]  # models send absurd values (1e15)
         return {"entries": len(texts), "shown": len(shown),
                 "log": ctx.scrubber.secrets_only("\n".join(shown)) or "(no matching entries)"}
 
@@ -354,6 +376,39 @@ class CoreTools:
     async def refresh_and_settle(self, ctx: Session):
         """Make the integration fetch fresh data now and wait until its entities have settled."""
         return await ctx.refresh()
+
+    @tool
+    async def call_service(self, ctx: Session, domain: str, service: str, data: dict | None = None,
+                           return_response: bool = False):
+        """Call a Home Assistant service, e.g. one the integration registers, or homeassistant.update_entity. Returns the states it changed, or its response data when return_response is true.
+
+        Args:
+            domain: the service's domain, e.g. the integration's domain
+            service: the service name
+            data: the service data, including entity_id or device_id targets
+            return_response: for services that return data; they must be called this way
+        """
+        query = "?return_response" if return_response else ""
+        return await ctx.ha.rest("POST", f"/api/services/{domain}/{service}{query}", data or {})
+
+    @tool
+    async def add_automation(self, ctx: Session, automation: dict):
+        """Create (or replace) an automation and load it, e.g. to fire on one of the integration's device triggers. Returns its entity_id; capture_events then shows when it ran (automation_triggered).
+
+        Args:
+            automation: the automation as in automations.yaml: id (optional), alias, triggers, conditions, actions
+        """
+        config = dict(automation)
+        config.setdefault("id", f"qa_{int(time.time() * 1000)}")
+        config.setdefault("alias", f"QA {config['id']}")
+        await ctx.ha.rest("POST", f"/api/config/automation/config/{config['id']}", config)
+        for _ in range(20):  # HA reloads automations after saving; wait for the entity
+            await asyncio.sleep(0.5)
+            for state in await ctx.ha.rest("GET", "/api/states"):
+                if state["entity_id"].startswith("automation.") and state["attributes"].get("id") == config["id"]:
+                    return {"id": config["id"], "entity_id": state["entity_id"], "state": state["state"]}
+        raise RuntimeError(f"automation {config['id']} was saved but did not load; check its triggers and "
+                           "actions with read_log(integration_only=false)")
 
     @tool
     async def capture_events(self, ctx: Session, since_seconds: float = 60, event_type: str | None = None,
