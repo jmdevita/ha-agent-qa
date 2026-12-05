@@ -76,6 +76,8 @@ summary; anything you did not get to belongs in not_tested with the reason.")
 LAST_CALL = ("This is your very last reply and only finish is available. Call finish now with your summary, "
              "findings and what you could not test.")
 CLOSING = ("record_result", "finish")  # what the model may still call in the wrap-up turn
+FAILING = ("{tool} has now failed {count} times in a row. Read the error instead of trying variations: "
+           "if what you need does not exist, test something else or record the behaviour as UNSURE.")
 REPEATED = ("This result is identical to the one {tool} returned at step {step}. Calling it again will not "
             "change it: try something else, or record the behaviour as UNSURE and move on.")
 CUT_OFF = ("Your reply was cut off while you were still deliberating. Do not work it out again. Call \
@@ -167,6 +169,7 @@ async def run(cfg: Config, plugin: Plugin, *, base: str, brief: str | None, max_
         # if that reply does not call finish, one last reply offers finish alone.
         allowed: tuple[str, ...] = ()
         seen: dict[str, int] = {}  # tool name + result -> the step that first returned it
+        failures: dict[str, int] = {}  # tool name -> errors in a row
         for step in range(max_steps + 2):
             ctx.step = step
             closing = step >= max_steps
@@ -225,6 +228,12 @@ async def run(cfg: Config, plugin: Plugin, *, base: str, brief: str | None, max_
                 print(f"[{step}] {name} {raw[:120]}", flush=True)
                 record({"step": step, "tool": name, "args": raw, "result": result})
                 content = result if isinstance(result, str) else json.dumps(result, default=str)
+                if isinstance(result, dict) and "error" in result and set(result) == {"error"}:
+                    failures[name] = failures.get(name, 0) + 1
+                    if failures[name] >= 3:  # different errors each time escape the repeat check below
+                        content += "\n\n" + FAILING.format(tool=name, count=failures[name])
+                else:
+                    failures[name] = 0
                 key = f"{name}\n{content}"
                 if key in seen and seen[key] != step:  # same answer as before: the model is going in circles
                     content += "\n\n" + REPEATED.format(tool=name, step=seen[key])

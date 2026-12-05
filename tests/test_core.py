@@ -388,7 +388,8 @@ def test_read_log_filters_entries(monkeypatch):
         "\x1b[32m2026-12-05 10:00:03.000 INFO (MainThread) [custom_components.parcelapp] coloured\x1b[0m",
     ])
     monkeypatch.setattr(stack, "ha_logs", lambda cfg, since=None: log)
-    ctx = SimpleNamespace(cfg=SimpleNamespace(domain="parcelapp"), started=0, scrubber=Scrubber(["sekrit-value"]))
+    ctx = SimpleNamespace(cfg=SimpleNamespace(domain="parcelapp"), started=0, scrubber=Scrubber(["sekrit-value"]),
+                          state={"container_tz": "Pacific/Honolulu"})
     read = lambda **kw: asyncio.run(CoreTools().read_log(ctx, **kw))
 
     everything = read()
@@ -399,6 +400,7 @@ def test_read_log_filters_entries(monkeypatch):
     assert read(contains="COLOURED")["entries"] == 1
     assert read(max_entries=1)["log"].endswith("coloured")  # the newest
     assert read(contains="nothing")["log"] == "(no matching entries)"
+    assert "Pacific/Honolulu" in everything["timestamps"]
 
 
 def test_comment_footer_says_artifacts_need_a_login(tmp_path):
@@ -423,3 +425,29 @@ def test_plugin_dashboard_passes_entities_only_when_accepted():
     assert plugin_dashboard(New(None), ents) == {"ids": ["sensor.shop_orders"]}
     assert plugin_dashboard(New(None)) == {"ids": []}  # outside bootstrap: no entities
     assert plugin_dashboard(Plugin(None), ents) is None
+
+
+def test_call_service_names_what_exists():
+    import asyncio
+    from types import SimpleNamespace
+
+    import pytest
+
+    from ha_agent_qa.session import CoreTools
+
+    calls = []
+
+    async def rest(method, path, body=None):
+        calls.append((method, path))
+        if path == "/api/services":
+            return [{"domain": "etsyapp", "services": {"fire_test_event": {}, "refresh": {}}},
+                    {"domain": "homeassistant", "services": {"update_entity": {}}}]
+        return []
+
+    ctx = SimpleNamespace(ha=SimpleNamespace(rest=rest))
+    call = lambda d, s: asyncio.run(CoreTools().call_service(ctx, d, s))
+    with pytest.raises(ValueError, match=r"no service device_registry.update_device|no service domain 'device_registry'"):
+        call("device_registry", "update_device")
+    with pytest.raises(ValueError, match=r"Services in etsyapp: fire_test_event, refresh"):
+        call("etsyapp", "nope")
+    assert call("etsyapp", "refresh") == [] and calls[-1] == ("POST", "/api/services/etsyapp/refresh")

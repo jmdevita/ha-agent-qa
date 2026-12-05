@@ -370,6 +370,9 @@ class CoreTools:
             texts = [t for t in texts if contains.lower() in t.lower()]
         shown = texts[-max(1, min(int(max_entries), 500)):]  # models send absurd values (1e15)
         return {"entries": len(texts), "shown": len(shown),
+                # The container's clock zone is set far from HA's on purpose (to catch host-clock bugs).
+                "timestamps": f"in the container's clock zone ({ctx.state.get('container_tz') or 'unknown'}), "
+                              "which differs from Home Assistant's time zone on purpose; that is not a bug",
                 "log": ctx.scrubber.secrets_only("\n".join(shown)) or "(no matching entries)"}
 
     @tool
@@ -388,6 +391,13 @@ class CoreTools:
             data: the service data, including entity_id or device_id targets
             return_response: for services that return data; they must be called this way
         """
+        # HA answers an unknown service with a bare "400: Bad Request", so say what exists instead.
+        services = {d["domain"]: d["services"] for d in await ctx.ha.rest("GET", "/api/services")}
+        if domain not in services:
+            raise ValueError(f"no service domain {domain!r}. Domains: {', '.join(sorted(services))}")
+        if service not in services[domain]:
+            raise ValueError(f"no service {domain}.{service}. Services in {domain}: "
+                             f"{', '.join(sorted(services[domain]))}")
         query = "?return_response" if return_response else ""
         return await ctx.ha.rest("POST", f"/api/services/{domain}/{service}{query}", data or {})
 
