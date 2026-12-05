@@ -17,6 +17,8 @@ from . import safety, stack
 from .config import Config
 from .ha import HA
 from .plugin import Plugin, check, tool
+from . import report as reports
+from .report import FINISH_PARAMETERS, PLAN_PARAMETERS
 
 MAX_CHANGE = 120_000  # characters of brief + diff shown to the model; roughly 30k tokens
 
@@ -80,6 +82,9 @@ class Session:
         self.started = time.time()
         self.console: list[str] = []
         self.shots = 0
+        self.final: dict | None = None  # the report, once finish accepts it
+        self.ledger: list[dict] = []  # planned behaviours and their recorded results
+        self.step = 0  # the agent's current step, for the ledger
         self.scrubber = safety.Scrubber(safety.secret_values(cfg, self.state), cfg.scrub, plugin.scrub)
         self._pw = self._browser = self._page = None
 
@@ -157,6 +162,11 @@ class Session:
             self._page.on("console", lambda m: m.type == "error" and self.console.append(m.text))
             self._page.on("pageerror", lambda e: self.console.append(f"pageerror: {e}"))
         return self._page
+
+    def save_ledger(self) -> None:
+        """Keep the ledger on disk as it changes, so a run that dies keeps it."""
+        if self.out:
+            (self.out / "results.json").write_text(self.scrubber.secrets_only(json.dumps(self.ledger, indent=2)))
 
     def dashboard_url(self) -> str | None:
         dashboard = self.plugin.dashboard()
@@ -299,13 +309,39 @@ class CoreTools:
         after = await ctx.ha.rest("GET", f"/api/config/config_entries/entry?domain={ctx.cfg.domain}")
         return [{"title": e.get("title"), "state": e.get("state")} for e in after]
 
+    @tool(parameters=PLAN_PARAMETERS)
+    async def plan(self, ctx: Session, behaviours=None, **_):
+        """Write down the behaviours you will test and what each should do, before you test them. Call it right after read_change; call it again to add behaviours you think of later. What you expect cannot be changed once planned."""
+        reports.add_planned(ctx.ledger, behaviours)
+        ctx.save_ledger()
+        return {"planned": [{"id": e["id"], "behaviour": e["behaviour"]} for e in ctx.ledger]}
+
     @tool
-    async def finish(self, ctx: Session, report: str):
-        """End the session with the final markdown report.
+    async def record_result(self, ctx: Session, id: str, result: Literal["PASS", "FAIL", "UNSURE"], observed: str,
+                            setup: str | None = None, repro: str | None = None, evidence: str | None = None):
+        """Record the result of one planned behaviour as soon as you have tested it, before you move on to the next. FAIL when what you observed differs from what you planned to expect.
 
         Args:
-            report: the full report in markdown
+            id: the behaviour's id from plan, e.g. B3
+            result: PASS, FAIL or UNSURE
+            observed: the exact strings you saw. For UNSURE, the values that disagree or why it cannot be decided
+            setup: the data, time zone and profile in place
+            repro: for FAIL, the exact data that reproduces it
+            evidence: file name of the view_card screenshot that shows it, if there is one
         """
+        entry = reports.record(ctx.ledger, id, result, observed, setup, repro, evidence, ctx.step)
+        ctx.save_ledger()
+        return {"recorded": entry["id"], "expected": entry["expected"], "observed": entry["observed"],
+                "result": entry["result"], "still_to_test": [e["id"] for e in ctx.ledger if not e["result"]]}
+
+    @tool(parameters=FINISH_PARAMETERS)
+    async def finish(self, ctx: Session, summary=None, findings=None, not_tested=None, results=None,
+                     report=None, **_):
+        """End the session. Results come from what you recorded with record_result; give only the summary, other findings and what you could not test."""
+        if any(e["result"] for e in ctx.ledger):
+            ctx.final = reports.from_ledger(ctx.ledger, summary, findings, not_tested)
+        else:  # a model that skipped the ledger
+            ctx.final = reports.normalize(summary, results, findings, not_tested, report)
         return "report received"
 
 

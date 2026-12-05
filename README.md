@@ -31,6 +31,7 @@ Needs Docker and uv. Any OpenAI-compatible endpoint works; set `AGENT_API_KEY` i
 | `bootstrap` | Sets HA's zone and units, adds the config entry, enables entities that are off by default, builds the test dashboard |
 | `run --brief FILE [--base main]` | The agent session, then the harness checks. Writes `tests/agent-qa/.work/runs/<timestamp>/`. `--diff FILE` supplies the diff instead of `git diff` |
 | `comment RUN_DIR [--notes FILE]` | Prints the PR comment for a run. `--notes` puts a reviewer's findings first |
+| `evidence RUN_DIR OUT` | Copies the screenshots that results point at into one folder each, for uploading one by one (see [The report and the PR comment](#the-report-and-the-pr-comment)) |
 | `leak-check PATH...` | Fails if a known secret or a token-shaped string is in the given files or folders |
 | `down` | Removes the stack. Runs are kept |
 
@@ -134,12 +135,12 @@ class ParcelPlugin(Plugin):
 
 - **`@tool`** methods become tools for the agent. The JSON schema comes from the type hints (`str`, `int`, `float`, `bool`, `list[...]`, `dict`, `Literal[...]`, `X | None`) and the docstring (description, then a Google-style `Args:` section).
 - **`@check`** methods run after the agent, without the model. Pass by returning nothing; fail with an `assert` or by returning a message.
-- **Override when needed:** `add_entry(ctx)` for multi-step config flows, `prompt_notes()`, `before_refresh(ctx)` / `is_settled(ctx, marker)` to say when a refresh has landed (default: entity states stop changing), `comment_sections(records)` for extra comment sections, `scrub(text)`, and the hooks `on_up`, `on_bootstrap`, `on_run_start`, `on_run_end`, `on_down`.
+- **Override when needed:** `add_entry(ctx)` for multi-step config flows, `prompt_notes()`, `before_refresh(ctx)` / `is_settled(ctx, marker)` to say when a refresh has landed (default: entity states stop changing), `scrub(text)`, and the hooks `on_up`, `on_bootstrap`, `on_run_start`, `on_run_end`, `on_down`.
 - **`ctx`** gives `ctx.ha.rest(...)`, `ctx.ha.ws(...)`, `ctx.fetch(method, url, body)`, `ctx.url(name)`, `ctx.entities()`, `ctx.sensors()`, `ctx.refresh()`, `ctx.cfg` and `ctx.state`.
 
 ### Generic tools
 
-`read_change`, `set_profile`, `set_timezone`, `get_sensors`, `view_card`, `refresh_and_settle`, `capture_events`, `restart_ha`, `reload_entry`, `finish`.
+`read_change`, `plan`, `set_profile`, `set_timezone`, `get_sensors`, `view_card`, `refresh_and_settle`, `capture_events`, `restart_ha`, `reload_entry`, `record_result`, `finish`.
 
 ### Harness checks
 
@@ -150,6 +151,39 @@ class ParcelPlugin(Plugin):
 | `egress_locked` | The HA container can open a connection to an outside address |
 
 `run` exits 0 whatever the checks say; add `--strict-checks` to exit 1 when one fails.
+
+### The report and the PR comment
+
+Results are collected in a ledger that the core owns, as the run goes, not written up at the end:
+
+1. `plan`: after reading the change, the agent writes down each behaviour it will test and what it should do. What is expected cannot be changed afterwards.
+2. `record_result`: as soon as a behaviour is tested, the agent records what it observed, `PASS`, `FAIL` or `UNSURE`, and optionally the `view_card` screenshot that shows it.
+3. `finish`: a summary of two or three sentences, other findings, and what could not be tested.
+
+The ledger is saved as `results.json` each time it changes, so a run that times out or is cut off keeps what it recorded and still gets a comment. A planned behaviour with no recorded result is listed under "Could not test", never as passed. Replies that only write to the ledger do not count against `max_steps`. Neither does the report: when the limit is reached, testing stops and the model is asked, with only `record_result` and `finish` on offer, to record what it was on and write its summary. At the end the ledger becomes `report.json`, laid out as `report.md`.
+
+`comment` puts them into one template, the same for every integration, in this order:
+
+| Part | Shown |
+|---|---|
+| Model, commit, HA version, steps | Always |
+| Summary, the model's own, at most four sentences | Always, cut at 1,200 characters |
+| Verdict, one line worked out by the core from the counts | Always |
+| Harness checks, as a table | Collapsed; open when one fails |
+| Passed, as a table | Collapsed |
+| Could not test, as a table: results the agent was unsure of, planned behaviours with no result, and what it says it could not reach | Collapsed |
+| Failed, as a table with reproduction data | Open |
+| Other findings | Collapsed |
+
+Empty parts are left out. The summary and the results are the model's own claims; only the harness checks are deterministic. If a model skips the ledger and sends free text, there is no `report.json` and the text is shown as written in one open section.
+
+**Screenshots.** A result can name the `view_card` screenshot that shows it. The core keeps the name only if that file exists in the run, so an invented name is dropped; it cannot tell whether the picture shows what the model says. In the tables the name is a link when `comment` is told where things were uploaded:
+
+- `--artifact-url URL`: the whole run. Every screenshot name and the footer link here; a click downloads the run's zip.
+- `evidence RUN_DIR OUT` copies the screenshots that results point at (failed first, at most 8) into `OUT/slot1`, `OUT/slot2`, ..., one file each. Upload each slot as a file of its own and pass `--evidence-dir OUT --evidence-url 1=URL --evidence-url 2=URL ...`; those screenshots then link to the picture itself.
+- `--run-url URL`: the CI run, linked in the footer.
+
+The reusable workflow does all three. The picture is never shown inside the comment: GitHub comments cannot display a file from an artifact, and opening one needs a GitHub login.
 
 ## Safety
 
@@ -177,7 +211,7 @@ Setup in the integration's repo:
 
 How a run starts: every PR that touches the integration, and every push to one, starts a job that stops at "Waiting for review". A reviewer approves it from the PR page to test that commit; until then nothing runs and the job has no access to the model's URL or key. A newer push cancels the older job and waits again, so re-testing a fix is one approval. A job nobody approves stays pending and is marked failed after 30 days; it does not block merging unless you make it a required check. Draft PRs are skipped.
 
-The runner reaches the model over the public internet, so the key is the only thing protecting it. A self-hosted endpoint needs something in front of it that enforces the key (llama-swap has no key check by default: put a reverse proxy that checks the bearer token in front, or use its API-key setting if your version has one). Use a narrowly scoped key, and a spend or rate limit where the provider offers one. The key's value and the endpoint URL are removed from the transcript and the comment.
+The runner reaches the model over the public internet, so the key is the only thing protecting it. A self-hosted endpoint needs something in front of it that enforces the key (many local model servers have no key check by default: turn on the server's API-key setting, or put a reverse proxy that checks the bearer token in front). Use a narrowly scoped key, and a spend or rate limit where the provider offers one. The key's value and the endpoint URL are removed from the transcript and the comment.
 
 For a PR from a fork, `tests/agent-qa/` (qa.toml, the plugin, the fakes) is taken from the base branch (`--repo base`) and only the integration's code from the PR (`--code pr`). The PR's code runs inside the HA container, which cannot reach the model or anything else outside its allowlist; nothing from the PR runs on the runner, where the key is.
 
@@ -205,7 +239,7 @@ The workflow has not been run on GitHub yet.
 
 - `view_card` expands rows by clicking `[aria-expanded="false"]` inside `card_tag`; cards built differently need their own `@tool`.
 - HA config seeds that already contain users are not supported: onboarding creates the test user.
-- No Alexa Media Player features (CA injection, HTTP/2 push, login relay).
+- Integrations that need a custom certificate authority inside Home Assistant, HTTP/2 push or a login relay are not supported.
 
 ## Credits
 

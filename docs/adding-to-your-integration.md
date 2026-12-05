@@ -105,8 +105,8 @@ Make these five decisions from the survey. Each one changes what you write.
   async def add_entry(self, ctx):
       flow = await ctx.ha.rest("POST", "/api/config/config_entries/flow", {"handler": self.config.domain})
       for answers in (
-          {"connection_mode": "proxy"},
-          {"proxy_url": "http://fake-etsy:8000", "proxy_api_key": "fake-key", "hmac_secret": "fake-secret"},
+          {"mode": "api_key"},                                        # first step
+          {"base_url": "http://fake-upstream:8000", "api_key": "fake-key"},  # second step
       ):
           if flow.get("type") == "create_entry":
               break
@@ -157,7 +157,7 @@ The generic tool `refresh_and_settle`, and `ctx.refresh()` in your own tools, do
 **The plugin can import only the standard library and what the core installs**: `aiohttp`, `playwright` and `ha-testcontainer`. There is no MQTT client. To publish a message from a tool, either call Home Assistant's own service:
 
 ```python
-await ctx.ha.rest("POST", "/api/services/mqtt/publish", {"topic": "bedjet/status", "payload": "..."})
+await ctx.ha.rest("POST", "/api/services/mqtt/publish", {"topic": "mydevice/status", "payload": "..."})
 ```
 
 or give your simulator container a small HTTP admin endpoint and call it with `ctx.fetch`. For an MQTT integration, the compose file runs the broker (and usually a device simulator), and Home Assistant's `mqtt` integration must be configured before your entry is added: through seed files in `[ha] config_dir`, or at the start of your `add_entry`. None of the MQTT route has been run yet; treat it as a design, and verify each step.
@@ -265,7 +265,7 @@ What needs what:
 from ha_agent_qa import Plugin, check, tool
 
 
-class EtsyPlugin(Plugin):
+class MyPlugin(Plugin):
     def prompt_notes(self) -> str:
         return NOTES
 
@@ -325,7 +325,7 @@ The generic tools every integration already has: `read_change`, `set_profile` (t
 | `ctx.refresh()` | Section 3.4. Raises if the integration has no enabled entities |
 | `ctx.cfg`, `ctx.state` | The loaded `qa.toml`, and the stack's state |
 
-**Other overrides:** `comment_sections(records)` adds collapsed sections to the PR comment (Parcel lists the test data the agent used); `scrub(text)` removes integration-specific private data from anything published; `on_up`, `on_bootstrap`, `on_run_start`, `on_run_end`, `on_down` are hooks.
+**Other overrides:** `scrub(text)` removes integration-specific private data from anything published; `on_up`, `on_bootstrap`, `on_run_start`, `on_run_end`, `on_down` are hooks.
 
 **Check:** there is no command that calls one tool. Verify the plugin in two steps. First, `ha-agent-qa bootstrap` again: it loads the plugin, so an import or syntax error shows here. Second, call each admin endpoint your tools use with `curl` against the fake's host port and confirm Home Assistant's entities follow after a refresh. The tools themselves are proven in stage 6.
 
@@ -350,16 +350,16 @@ Section 5 first: write `[agent] scenarios` and `prompt_notes`. Then make a real 
 ha-agent-qa run --brief brief.md --base main
 ```
 
-`--base` is the branch the change is compared against; the agent sees `git diff <base>...HEAD`, limited to the `watch` paths. The command prints one line per tool call, then `RUN_DIR=<path>`. The run folder holds `report.md`, `transcript.jsonl`, `checks.json`, `meta.json` and the screenshots. `--headed` shows the browser. `run` exits 0 whatever the checks say unless you add `--strict-checks`.
+`--base` is the branch the change is compared against; the agent sees `git diff <base>...HEAD`, limited to the `watch` paths. The command prints one line per tool call, then `RUN_DIR=<path>`. The run folder holds `results.json` (the ledger of planned behaviours and recorded results, written as the run goes), `report.json` (the final report in parts), `report.md` (the same, laid out), `transcript.jsonl`, `checks.json`, `meta.json` and the screenshots. `--headed` shows the browser. `run` exits 0 whatever the checks say unless you add `--strict-checks`.
 
 **Check**, by reading the run folder, not the summary line:
 
 - `transcript.jsonl`: every tool was called at least once and none returned `{"error": ...}` every time. A tool that always errors is a bug in the plugin or the core, not in the change.
-- `report.md`: the "Observed" column quotes strings that appear in the transcript's tool results. Rows marked PASS were observed, not assumed. The behaviours tested match the brief.
+- `report.md`: what each result says was observed quotes strings that appear in the transcript's tool results. Passed results were observed, not assumed. The behaviours tested match the brief.
 - `checks.json`: every status is `pass`. An `error` status means a check is broken.
-- The agent finished before the step limit. If the report says `No report`, it ran out of steps: shorten tool results, improve `prompt_notes`, or raise `max_steps`.
+- The agent got through its plan. `max_steps` limits testing only; the summary is asked for after the limit and does not count. If "Could not test" lists behaviours as "Planned, but no result was recorded", it ran out of steps: shorten tool results, improve `prompt_notes`, or raise `max_steps`.
 
-The pass/fail counts are the model's own claims, taken from the last cell of each table row in its report. Only the checks are deterministic.
+The pass/fail counts are the model's own claims: each result it records with `record_result` is `PASS`, `FAIL` or `UNSURE`, against an expectation it wrote down with `plan` before testing, and may name the `view_card` screenshot that shows it (the core drops a name that is not a file of the run). Only the checks are deterministic.
 
 ### Stage 7: comment and leak-check
 
@@ -397,7 +397,7 @@ Things that will surprise you:
 
 ## 5. Writing `scenarios` and `prompt_notes`
 
-The agent's instructions are built from four parts, in this order: the core's fixed prompt (read the change, test each behaviour, try three locale combinations when dates or numbers are involved, report in a table), the plugin's `prompt_notes()`, `[agent] notes`, and `[agent] scenarios`.
+The agent's instructions are built from four parts, in this order: the core's fixed prompt (read the change, test each behaviour, try three locale combinations when dates or numbers are involved, plan the behaviours first, record each result as it goes), the plugin's `prompt_notes()`, `[agent] notes`, and `[agent] scenarios`.
 
 **`prompt_notes()`** is what a new tester would need to be told about the fake and the data. Keep it under a screen. Include:
 
@@ -456,19 +456,3 @@ Good ones come from the integration's bug history: empty data, boundaries of "to
 - [ ] The repo's own test suite and linter still pass.
 - [ ] `down` was run.
 - [ ] Your report lists: the files added, any change made to the integration's code and why, every decision from section 3, anything you could not verify, and whether CI (stage 8) was set up.
-
-## Appendix: notes for `etsy-shop-ha-integration`
-
-From reading the repo (domain `etsyapp`); nothing here has been run.
-
-- **Use proxy mode.** The config flow starts at a `connection_mode` step. `direct` leads to OAuth with a browser redirect and to requests against the constant `ETSY_API_BASE` (`https://openapi.etsy.com/v3/application` in `const.py`) and `https://api.etsy.com/v3/public/oauth/token`; neither can be pointed at a fake without a code change. `proxy` asks for `proxy_url`, `proxy_api_key` and `hmac_secret`, so the fake plays the proxy and the integration needs no change. Direct mode stays untested by this setup; say so in the report.
-- **`add_entry` needs three submissions** (the example in 3.1 is this flow): start the flow, answer `connection_mode` with `proxy`, answer `proxy_config`. The `proxy_config` step calls `GET /api/v1/shops` on the fake and accepts a JSON list. If the list has exactly one shop, the flow creates the entry there; with several it shows a `proxy_shop_selection` step, so have the fake serve one shop. Use `http://`: the flow does not follow redirects.
-- **The fake's API surface**, from `coordinator.py`, all under `/api/v1`: `/shops`, `/shops/{shop_id}`, `/shops/{shop_id}/listings/active`, `/shops/{shop_id}/transactions`, `/shops/{shop_id}/receipts`, `/shops/{shop_id}/receipts/{receipt_id}/payments`. Read each `_fetch_*_proxy` method for the query parameters and the response shape it expects before writing the fake.
-- **HMAC.** Requests carry `Authorization: Bearer <key>`, `X-HA-Signature` and `X-HA-Timestamp`. The signature is base64 HMAC-SHA256 over `METHOD|PATH|TIMESTAMP|API_KEY|BODY` (`hmac_client.py`). The fake should verify it with the same test secret and answer 401 otherwise; that makes the signing code part of what is tested, and gives a check ("the fake rejected no request").
-- **No custom card.** The repo's `examples/` and `docs/` use built-in cards. Build `dashboard()` from those with the integration's entities and leave `card_tag` unset, or start with no dashboard.
-- **Polling.** The coordinator updates every 300 seconds, so tools must call `ctx.refresh()`; write `is_settled` against the fake's request list as in stage 4.
-- **Events.** The integration has device triggers, so it fires bus events (for example on a new order). Tell the agent in `prompt_notes` which event types exist; it reads them with `capture_events`.
-- **Requirements.** `requests` and `python-dateutil` are expected to ship with Home Assistant, so start with `allow = []` and add PyPI only if startup shows a failed install.
-- **Branches.** The local checkout is on `beta` and has a `main`. Ask which one pull requests target and pass it as `--base`.
-- **Scenario ideas:** no orders; one new order arriving between two refreshes; several pending orders; an order with variations; a shop in a currency other than `[ha] currency`; the proxy answering 401, 429 and 500 and then recovering.
-- **Data.** Invent every shop name, buyer name, address and order id. Do not copy from the real proxy's database or logs.

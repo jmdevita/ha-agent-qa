@@ -1,10 +1,23 @@
 """Turn a run directory into one PR comment in markdown.
 
-The comment holds everything in the thread itself: a header naming the model
-and commit, the result counts, the core's own checks, the agent's report, what
-the card showed for each view (with the profile in force), and any sections
-the plugin adds. It starts with a marker line so a later run edits the same
-comment. Every part goes through the public scrubber first.
+The comment follows one template for every integration, in this order:
+
+1. a line naming the model, commit, Home Assistant version and steps;
+2. the model's summary, at most a few sentences;
+3. a verdict line the core works out from the counts;
+4. the harness checks, collapsed (open when one fails);
+5. Passed, collapsed, as a table;
+6. Could not test, collapsed, as a table: results the agent was unsure of,
+   planned behaviours with no result, and what it says it could not reach;
+7. Failed, open, as a table with reproduction data;
+8. other findings, collapsed.
+
+Empty sections are left out. A screenshot named by a result is a link when the
+caller says where it was uploaded. The comment starts with a marker line so a
+later run edits the same comment. Every part goes through the public scrubber.
+
+A run whose model sent free text instead of recording results has no
+report.json; its text is shown as written, in one open section.
 
 Nothing here posts anything.
 """
@@ -15,25 +28,16 @@ import json
 import re
 from pathlib import Path
 
+from . import report as reports
 from .config import Config
 from .plugin import Plugin
+from .report import load_transcript
 from .safety import Scrubber
 
 MAX_CHARS = 60_000  # GitHub's comment limit is 65,536
-MAX_VIEWS = 6
+MAX_SUMMARY = 1200  # characters of the model's summary shown at the top
 RESULT = re.compile(r"\b(PASS|FAIL|UNSURE)\b")
 ICON = {"pass": "✅", "fail": "❌", "error": "⚠️"}
-
-
-def load_transcript(run: Path) -> list[dict]:
-    path = run / "transcript.jsonl"
-    records = []
-    for line in path.read_text().splitlines() if path.exists() else []:
-        try:
-            records.append(json.loads(line))
-        except json.JSONDecodeError:
-            continue  # a record cut at the size limit
-    return records
 
 
 def result_counts(report: str) -> dict[str, int]:
@@ -50,48 +54,89 @@ def result_counts(report: str) -> dict[str, int]:
 
 
 def card_views(records: list[dict]) -> list[dict]:
-    """Each view_card result, labelled with the profile and time zone in force."""
-    profile, zone, views = None, None, []
+    """Each successful view_card call, with the browser console errors it saw."""
+    views = []
     for rec in records:
-        tool, result = rec.get("tool"), rec.get("result")
-        if not tool or not isinstance(result, dict) or "error" in result:
-            continue
-        if tool == "set_profile":
-            profile = result
-        elif tool == "set_timezone":
-            zone = result.get("time_zone")
-        elif tool == "view_card":
-            try:
-                label = json.loads(rec.get("args") or "{}").get("label")
-            except json.JSONDecodeError:
-                label = None
-            views.append({"profile": profile, "zone": zone, "label": label,
-                          "cards": result.get("cards") or [], "errors": result.get("console_errors") or []})
+        result = rec.get("result")
+        if rec.get("tool") == "view_card" and isinstance(result, dict) and "error" not in result:
+            views.append({"errors": result.get("console_errors") or []})
     return views
-
-
-def profile_label(profile: dict | None, zone: str | None) -> str:
-    if not profile:
-        parts = ["default profile"]
-    else:
-        parts = [profile.get("language", "?"), f"date {profile.get('date_format', '?')}",
-                 f"time {profile.get('time_format', '?')}"]
-    if zone:
-        parts.append(zone)
-    return " · ".join(parts)
 
 
 def cell(text) -> str:
     return str(text if text is not None else "").replace("|", "\\|").replace("\n", " ")
 
 
-def build(run: Path, cfg: Config, plugin: Plugin, scrubber: Scrubber, notes: str | None = None) -> str:
+def _details(title: str, body: list[str], open_: bool = False) -> list[str]:
+    return [f"<details{' open' if open_ else ''}><summary>{title}</summary>\n", *body, "\n</details>\n"]
+
+
+def _checks_section(checks: list[dict], failed: list[dict]) -> list[str]:
+    rows = ["| Check | Result | Detail |", "|---|---|---|"]
+    for c in checks:
+        rows.append(f"| {cell(c.get('description') or c['name'])} | {ICON.get(c['status'], '?')} {c['status']} | "
+                    f"{cell(c.get('detail', ''))[:600]} |")
+    return _details(f"<b>Harness checks</b> {len(checks) - len(failed)}/{len(checks)}", rows, open_=bool(failed))
+
+
+def _template(data: dict, checks: list[dict], failed: list[dict], errors: int, notes: str | None,
+              links: dict) -> list[str]:
+    """The comment's body for a report given in parts: summary, verdict,
+    harness checks, then passed, could not test and failed, each as a table.
+    Failed is open; the rest is collapsed; empty sections are left out."""
+    summary = " ".join(data["summary"].split())
+    if len(summary) > MAX_SUMMARY:
+        summary = summary[:MAX_SUMMARY].rsplit(" ", 1)[0] + " …"
+    line = reports.verdict(data, checks)
+    if errors:
+        line += f" · {errors} console error{'s' if errors != 1 else ''}"
+    out = [summary, "", line, ""]
+    if notes:
+        out += ["### Checked by a reviewer\n", notes.strip(), ""]
+    if checks:
+        out += _checks_section(checks, failed)
+    passed, fails, skipped = reports.by_result(data, "PASS"), reports.by_result(data, "FAIL"), reports.untested(data)
+    if passed:
+        out += _details(f"<b>✅ Passed ({len(passed)})</b>", reports.results_table(passed, links))
+    if skipped:
+        out += _details(f"<b>❓ Could not test ({len(skipped)})</b>", reports.untested_table(skipped, links))
+    if fails:
+        out += _details(f"<b>❌ Failed ({len(fails)})</b>", reports.results_table(fails, links, repro=True), open_=True)
+    if data["findings"]:
+        out += _details(f"<b>🔎 Other findings ({len(data['findings'])})</b>", reports.finding_lines(data["findings"]))
+    return out
+
+
+def _free_text(report: str, checks: list[dict], failed: list[dict], views: list[dict], errors: int,
+               notes: str | None) -> list[str]:
+    """The body for a report the model wrote as free text: shown as written."""
+    counts = result_counts(report)
+    summary = (f"**{counts['PASS']} pass** · **{counts['FAIL']} fail** · **{counts['UNSURE']} unsure** · "
+               f"{len(views)} card views · {errors} console errors")
+    if checks:
+        summary += f" · checks {len(checks) - len(failed)}/{len(checks)}"
+    out = [summary, ""]
+    if notes:
+        out += ["### Checked by a reviewer\n", notes.strip(), ""]
+    if checks:
+        out += _checks_section(checks, failed)
+    # The agent's own top heading would compete with ours; demote its headings one level.
+    out += _details("<b>Agent report</b>", [re.sub(r"^(#{1,5}) ", r"#\1 ", report, flags=re.M)], open_=not notes)
+    return out
+
+
+def build(run: Path, cfg: Config, plugin: Plugin, scrubber: Scrubber, notes: str | None = None, *,
+          artifact_url: str | None = None, run_url: str | None = None,
+          screenshot_urls: dict[str, str] | None = None) -> str:
+    """``artifact_url`` is where the whole run was uploaded, ``run_url`` the CI
+    run, and ``screenshot_urls`` maps a screenshot's file name to where that
+    one file was uploaded. A screenshot links to its own URL, else to the
+    artifact, else it is plain text."""
     meta = json.loads((run / "meta.json").read_text()) if (run / "meta.json").exists() else {}
     checks = json.loads((run / "checks.json").read_text()) if (run / "checks.json").exists() else []
+    data = json.loads((run / "report.json").read_text()) if (run / "report.json").exists() else None
     records = load_transcript(run)
     steps = meta.get("steps") or (max((r.get("step", 0) for r in records), default=0) + 1)
-    report = (run / "report.md").read_text().strip()
-    counts = result_counts(report)
     views = card_views(records)
     errors = sum(len(v["errors"]) for v in views)
     failed = [c for c in checks if c["status"] != "pass"]
@@ -100,62 +145,20 @@ def build(run: Path, cfg: Config, plugin: Plugin, scrubber: Scrubber, notes: str
     facts = [f"`{meta.get('model', 'unknown model')}`", f"commit `{meta.get('commit', '?')}`"]
     if meta.get("ha_version"):
         facts.append(f"HA {meta['ha_version']}")
-    facts += [f"{steps} steps", "not a merge gate"]
+    facts.append(f"{steps} steps")
     out.append("<sub>" + " · ".join(facts) + "</sub>")
     out.append("")
-    summary = (f"**{counts['PASS']} pass** · **{counts['FAIL']} fail** · **{counts['UNSURE']} unsure** · "
-               f"{len(views)} card views · {errors} console errors")
-    if checks:
-        summary += f" · checks {len(checks) - len(failed)}/{len(checks)}"
-    out.append(summary)
-    out.append("")
-    out.append("> Written by a model driving a throwaway Home Assistant. "
-               "Check anything marked FAIL or UNSURE before acting on it.")
-    out.append("")
+    if data:
+        reports.check_evidence(data, reports.screenshots(run, records))
+        out += _template(data, checks, failed, errors, notes, {**(screenshot_urls or {}), None: artifact_url})
+    else:
+        out += _free_text((run / "report.md").read_text().strip(), checks, failed, views, errors, notes)
 
-    if notes:
-        out.append("### Checked by a reviewer\n")
-        out.append(notes.strip())
-        out.append("")
-
-    if checks:
-        out.append(f"<details{' open' if failed else ''}><summary><b>Checks run by the harness</b> "
-                   f"(not the model)</summary>\n")
-        out.append("| Check | Result | Detail |")
-        out.append("|---|---|---|")
-        for c in checks:
-            out.append(f"| {cell(c.get('description') or c['name'])} | {ICON.get(c['status'], '?')} {c['status']} | "
-                       f"{cell(c.get('detail', ''))[:600]} |")
-        out.append("\n</details>\n")
-
-    out.append(f"<details{'' if notes else ' open'}><summary><b>Agent report</b></summary>\n")
-    # The agent's own top heading would compete with ours; demote its headings one level.
-    out.append(re.sub(r"^(#{1,5}) ", r"#\1 ", report, flags=re.M))
-    out.append("\n</details>\n")
-
-    if views:
-        shown = views[-MAX_VIEWS:]
-        note = f" (last {MAX_VIEWS} of {len(views)})" if len(views) > MAX_VIEWS else ""
-        out.append(f"<details><summary><b>What the card showed</b>{note}</summary>\n")
-        for view in shown:
-            title = profile_label(view["profile"], view["zone"])
-            if view["label"]:
-                title += f" — {view['label']}"
-            out.append(f"**{cell(title)}**")
-            text = "\n\n".join(view["cards"]) if view["cards"] else "(no card found)"
-            out.append("```text\n" + text.replace("```", "'''") + "\n```")
-            if view["errors"]:
-                out.append("Console errors: " + "; ".join(f"`{cell(e)[:200]}`" for e in view["errors"][:5]))
-            out.append("")
-        out.append("</details>\n")
-
-    for title, body in plugin.comment_sections(records):
-        out.append(f"<details><summary><b>{title}</b></summary>\n")
-        out.append(body.strip())
-        out.append("\n</details>\n")
-
-    out.append("<sub>Screenshots and the full transcript are in the run's artifact "
-               f"(`{run.name}`).</sub>")
+    where = f"[the run's artifact]({artifact_url})" if artifact_url else f"the run's artifact (`{run.name}`)"
+    if run_url:
+        where += f" · [workflow run]({run_url})"
+    out.append("<sub>Written by a model driving a throwaway Home Assistant; check anything failed or not tested "
+               f"before acting on it. Screenshots and the full transcript: {where}.</sub>")
     text = scrubber.public("\n".join(out))
     if len(text) > MAX_CHARS:
         text = text[:MAX_CHARS] + "\n\n…(truncated)\n</details>"

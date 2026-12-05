@@ -1,30 +1,10 @@
 """The per-repo plugin: what a repo adds on top of the generic core.
 
-A repo's ``tests/agent-qa/qa_plugin.py`` subclasses :class:`Plugin`::
-
-    from ha_agent_qa import Plugin, tool, check
-
-    class MyPlugin(Plugin):
-        card_tag = "my-card"
-
-        @tool
-        async def load_scenario(self, ctx, name: str):
-            '''Replace the fake's data with a prepared scenario.
-
-            Args:
-                name: scenario file name without .json
-            '''
-            ...
-
-        @check
-        async def no_unknown_sensors(self, ctx):
-            '''No sensor of the integration is "unknown".'''
-            bad = [s["entity_id"] for s in await ctx.sensors() if s["state"] == "unknown"]
-            assert not bad, f"unknown: {bad}"
-
-``@tool`` functions become tools the agent can call; their JSON schema comes
-from the type hints and the docstring. ``@check`` functions are assertions the
-core runs itself after the agent finishes; they do not depend on the model.
+A repo's ``tests/agent-qa/qa_plugin.py`` subclasses :class:`Plugin`; see
+``examples/parcel/`` for a full one. ``@tool`` methods become tools the agent
+can call, with a JSON schema built from the type hints and the docstring.
+``@check`` methods are assertions the core runs itself after the agent
+finishes; they do not depend on the model.
 """
 
 from __future__ import annotations
@@ -42,11 +22,16 @@ from typing import Any, Callable
 from .config import Config, ConfigError
 
 
-def tool(fn: Callable | None = None, *, name: str | None = None):
-    """Mark an async method ``(self, ctx, ...)`` as a tool the agent can call."""
+def tool(fn: Callable | None = None, *, name: str | None = None, parameters: dict | None = None):
+    """Mark an async method ``(self, ctx, ...)`` as a tool the agent can call.
+
+    ``parameters`` is a JSON schema for the arguments, for the rare tool whose
+    arguments are too nested for type hints to describe.
+    """
 
     def mark(f):
         f._qa_tool = name or f.__name__
+        f._qa_parameters = parameters
         return f
 
     return mark(fn) if fn else mark
@@ -113,11 +98,6 @@ class Plugin:
         return None
 
     # Reporting --------------------------------------------------------------
-
-    def comment_sections(self, records: list[dict]) -> list[tuple[str, str]]:
-        """Extra collapsed sections for the PR comment, as (title, markdown).
-        ``records`` is the run's transcript (see transcript.jsonl)."""
-        return []
 
     def scrub(self, text: str) -> str:
         """Last chance to remove integration-specific private data from text
@@ -244,6 +224,8 @@ def _parse_doc(doc: str | None) -> tuple[str, dict[str, str]]:
 def tool_schema(name: str, fn: Callable) -> dict:
     """OpenAI-style function schema for a tool method ``(ctx, ...)``."""
     description, param_docs = _parse_doc(fn.__doc__)
+    if getattr(fn, "_qa_parameters", None):
+        return {"name": name, "description": description, "parameters": fn._qa_parameters}
     hints = typing.get_type_hints(fn)
     properties: dict[str, dict] = {}
     required: list[str] = []

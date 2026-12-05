@@ -82,7 +82,35 @@ def cmd_comment(args) -> None:
     state = stack.load_state(cfg) if cfg.state_file.exists() else None
     scrubber = safety.Scrubber(safety.secret_values(cfg, state), cfg.scrub, plugin.scrub)
     notes = Path(args.notes).read_text() if args.notes else None
-    print(comment.build(Path(args.run_dir), cfg, plugin, scrubber, notes))
+    urls = {}
+    for slot, _, url in (item.partition("=") for item in args.evidence_url or []):
+        # A slot whose upload step was skipped has no URL; a slot folder holds the one file uploaded from it.
+        files = sorted((Path(args.evidence_dir) / f"slot{slot}").glob("*")) if args.evidence_dir else []
+        if url.strip() and files:
+            urls[files[0].name] = url.strip()
+    print(comment.build(Path(args.run_dir), cfg, plugin, scrubber, notes, artifact_url=args.artifact_url or None,
+                        run_url=args.run_url or None, screenshot_urls=urls))
+
+
+def cmd_evidence(args) -> None:
+    """Copy the screenshots that results point at into OUT/slot1, OUT/slot2, ...
+    one file each, so a CI step per slot can upload it as a file of its own."""
+    import json
+    import shutil
+
+    from . import report
+
+    run, out = Path(args.run_dir), Path(args.out)
+    path = run / "report.json"
+    data = json.loads(path.read_text()) if path.exists() else None
+    names = []
+    if data:
+        report.check_evidence(data, report.screenshots(run, report.load_transcript(run)))
+        names = report.evidence_order(data)[: args.max]
+    for slot, name in enumerate(names, 1):
+        (out / f"slot{slot}").mkdir(parents=True, exist_ok=True)
+        shutil.copy(run / name, out / f"slot{slot}" / name)
+    print(f"{len(names)} screenshot(s) in {out}")
 
 
 def cmd_leak_check(args) -> None:
@@ -131,7 +159,19 @@ def main() -> None:
     p = sub.add_parser("comment", parents=[common], help="print the PR comment for a run")
     p.add_argument("run_dir")
     p.add_argument("--notes", help="markdown file of findings a person checked; shown first")
+    p.add_argument("--artifact-url", help="where the whole run was uploaded; screenshots and the footer link to it")
+    p.add_argument("--run-url", help="the CI run, linked in the footer")
+    p.add_argument("--evidence-dir", help="folder written by `evidence`")
+    p.add_argument("--evidence-url", action="append", metavar="SLOT=URL",
+                   help="where the screenshot in that slot of --evidence-dir was uploaded; repeatable")
     p.set_defaults(fn=cmd_comment)
+
+    p = sub.add_parser("evidence", parents=[common],
+                       help="copy the screenshots results point at into one folder each, for uploading one by one")
+    p.add_argument("run_dir")
+    p.add_argument("out")
+    p.add_argument("--max", type=int, default=8, help="most screenshots to copy (default 8): failed first")
+    p.set_defaults(fn=cmd_evidence)
 
     p = sub.add_parser("leak-check", parents=[common],
                        help="fail if a secret is still in the given files or folders (run before publishing)")
