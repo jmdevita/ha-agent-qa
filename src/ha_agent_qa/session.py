@@ -54,9 +54,9 @@ CARD_TEXT_JS = """(tag) => {
       (assigned.length ? assigned : [...node.childNodes]).forEach((c) => textOf(c, out));
       return;
     }
+    if (node.tagName === 'BR') { out.push('\\n'); return; }  // markdown soft breaks render as <br>
     const block = !INLINE.has(style.display);
     if (block) out.push('\\n');
-    if (node.tagName === 'BR') return;
     // With a shadow root, the light children show only through its slots.
     (node.shadowRoot ? node.shadowRoot.childNodes : node.childNodes).forEach((c) => textOf(c, out));
     if (block) out.push('\\n');
