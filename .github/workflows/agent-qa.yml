@@ -1,0 +1,164 @@
+# Reusable workflow: let the agent test a pull request and leave one advisory comment.
+#
+# Call it from an integration's repo (see examples/parcel/.github/workflows/agent-qa.yml).
+# This repo must be PUBLIC for a public repo to call it; see "CI" in the README.
+#
+# What the caller's repo needs:
+#   * e2e/qa.toml (and plugin, fakes) on the base branch.
+#   * A GitHub Environment (default name "agent-qa") with required reviewers. Every
+#     run waits for one of them to approve, which is the gate for fork PRs.
+#   * In that environment, the secrets TS_OAUTH_CLIENT_ID, TS_AUDIENCE (Tailscale
+#     federated identity for this repo) and AGENT_BASE_URL (the model's OpenAI-compatible
+#     URL on the tailnet). AGENT_API_KEY if the endpoint wants one.
+#
+# Trust model: e2e/ (qa.toml, the plugin, the fakes) is always taken from the base
+# branch, so code from a PR never runs on the runner, where the tailnet is reachable.
+# Only the integration's code comes from the PR, and it runs inside the Home
+# Assistant container, whose network cannot reach anything but the declared hosts.
+name: Agent QA
+
+on:
+  workflow_call:
+    inputs:
+      pr_number:
+        description: Pull request to test
+        required: true
+        type: number
+      model:
+        description: Model name at the endpoint
+        required: true
+        type: string
+      environment:
+        description: GitHub Environment that gates the run and holds the secrets
+        type: string
+        default: agent-qa
+      core_ref:
+        description: Branch, tag or commit of ha-agent-qa to install
+        type: string
+        default: main
+      tailscale_tags:
+        description: Tags for the runner's ephemeral tailnet node
+        type: string
+        default: tag:ci
+      max_steps:
+        type: number
+        default: 40
+    secrets:
+      TS_OAUTH_CLIENT_ID:
+        required: false
+      TS_AUDIENCE:
+        required: false
+      AGENT_BASE_URL:
+        required: false
+      AGENT_API_KEY:
+        required: false
+      CORE_TOKEN:
+        description: Read token for ha-agent-qa while that repo is private (template use only)
+        required: false
+
+permissions:
+  contents: read
+  pull-requests: write
+  id-token: write # Tailscale's workload identity needs a GitHub OIDC token
+
+concurrency:
+  group: agent-qa-${{ inputs.pr_number }}
+  cancel-in-progress: true
+
+jobs:
+  agent-qa:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    environment: ${{ inputs.environment }}
+    env:
+      GH_TOKEN: ${{ github.token }}
+      REPO: ${{ github.repository }}
+      PR: ${{ inputs.pr_number }}
+    steps:
+      - name: Look up the pull request
+        id: pr
+        run: |
+          gh api "repos/$REPO/pulls/$PR" > pr.json
+          echo "base=$(jq -r .base.ref pr.json)" >> "$GITHUB_OUTPUT"
+          echo "head=$(jq -r .head.sha pr.json)" >> "$GITHUB_OUTPUT"
+          { jq -r '"# " + .title'  pr.json; echo; jq -r '.body // ""' pr.json; } > brief.md
+
+      - name: Check out the base branch (trusted e2e/)
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ steps.pr.outputs.base }}
+          path: base
+          persist-credentials: false
+
+      - name: Check out the pull request (code under test)
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ steps.pr.outputs.head }}
+          path: pr
+          fetch-depth: 0
+          persist-credentials: false
+
+      - uses: astral-sh/setup-uv@v6
+
+      - name: Install ha-agent-qa
+        env:
+          CORE_REF: ${{ inputs.core_ref }}
+          CORE_TOKEN: ${{ secrets.CORE_TOKEN }}
+        run: |
+          if [ -n "$CORE_TOKEN" ]; then
+            git config --global url."https://x-access-token:${CORE_TOKEN}@github.com/jmdevita/ha-agent-qa".insteadOf \
+              "https://github.com/jmdevita/ha-agent-qa"
+          fi
+          uv tool install "git+https://github.com/jmdevita/ha-agent-qa@${CORE_REF}"
+          ha-agent-qa install-browser --with-deps
+
+      - name: Start the stack
+        run: |
+          ha-agent-qa up --repo base --code pr
+          ha-agent-qa bootstrap --repo base --code pr
+
+      - name: Join the tailnet
+        uses: tailscale/github-action@v4
+        with:
+          oauth-client-id: ${{ secrets.TS_OAUTH_CLIENT_ID }}
+          audience: ${{ secrets.TS_AUDIENCE }}
+          tags: ${{ inputs.tailscale_tags }}
+
+      - name: Run the agent
+        env:
+          AGENT_BASE_URL: ${{ secrets.AGENT_BASE_URL }}
+          AGENT_API_KEY: ${{ secrets.AGENT_API_KEY }}
+          AGENT_MODEL: ${{ inputs.model }}
+          BASE_REF: ${{ steps.pr.outputs.base }}
+          MAX_STEPS: ${{ inputs.max_steps }}
+        run: |
+          ha-agent-qa run --repo base --code pr --base "origin/$BASE_REF" --brief brief.md \
+            --max-steps "$MAX_STEPS" | tee run.log
+          echo "RUN_DIR=$(grep '^RUN_DIR=' run.log | cut -d= -f2-)" >> "$GITHUB_ENV"
+
+      - name: Build the comment
+        run: ha-agent-qa comment --repo base --code pr "$RUN_DIR" > comment.md
+
+      - name: Post or update the comment
+        run: |
+          marker=$(head -n 1 comment.md)
+          id=$(gh api "repos/$REPO/issues/$PR/comments" --paginate \
+            | jq -r --arg m "$marker" '.[] | select(.body | startswith($m)) | .id' | head -n 1)
+          if [ -n "$id" ]; then
+            gh api -X PATCH "repos/$REPO/issues/comments/$id" -F body=@comment.md > /dev/null
+          else
+            gh api "repos/$REPO/issues/$PR/comments" -F body=@comment.md > /dev/null
+          fi
+
+      - name: Upload the run
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: agent-qa-run-${{ inputs.pr_number }}
+          path: base/e2e/.qa/runs/
+          include-hidden-files: true
+          if-no-files-found: ignore
+
+      - name: Remove the stack
+        if: always()
+        run: ha-agent-qa down --repo base --code pr || true

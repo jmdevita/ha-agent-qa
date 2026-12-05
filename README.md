@@ -1,2 +1,187 @@
 # ha-agent-qa
-Shared end-to-end and AI agent QA core for Home Assistant custom integrations
+
+Shared end-to-end and AI agent QA core for Home Assistant custom integrations.
+
+It starts a real, throwaway Home Assistant with your integration and your fake upstream, lets a model test a change through a fixed set of tools (it cannot run shell commands or edit code), runs its own checks, and writes one advisory PR comment.
+
+Each integration repo adds a small `e2e/` folder: a `qa.toml`, a plugin, and its own fake upstream. Everything else lives here.
+
+## Quick start
+
+In the integration's repo:
+
+```bash
+uvx --from git+https://github.com/jmdevita/ha-agent-qa ha-agent-qa install-browser   # once
+uvx --from git+https://github.com/jmdevita/ha-agent-qa ha-agent-qa up
+uvx --from git+https://github.com/jmdevita/ha-agent-qa ha-agent-qa bootstrap
+
+export AGENT_BASE_URL=http://<host>:11434/v1 AGENT_MODEL=<model>
+uvx --from git+https://github.com/jmdevita/ha-agent-qa ha-agent-qa run --brief pr.md
+uvx --from git+https://github.com/jmdevita/ha-agent-qa ha-agent-qa comment e2e/.qa/runs/<timestamp> > comment.md
+uvx --from git+https://github.com/jmdevita/ha-agent-qa ha-agent-qa down
+```
+
+`uv tool install git+https://github.com/jmdevita/ha-agent-qa` gives you a plain `ha-agent-qa` command instead.
+
+Needs Docker and uv. Any OpenAI-compatible endpoint works; set `AGENT_API_KEY` if it wants a key and `AGENT_VISION=1` to send screenshots to a vision model.
+
+| Command | What it does |
+|---|---|
+| `up` | Creates the network, starts your compose services and Home Assistant, onboards HA and saves a token |
+| `bootstrap` | Sets HA's zone and units, adds the config entry, enables entities that are off by default, builds the test dashboard |
+| `run --brief FILE [--base main]` | The agent session, then the harness checks. Writes `e2e/.qa/runs/<timestamp>/` |
+| `comment RUN_DIR [--notes FILE]` | Prints the PR comment for a run. `--notes` puts a reviewer's findings first |
+| `down` | Removes the stack. Runs are kept |
+
+All commands take `--repo DIR` (default: current directory), `--config FILE`, and `--code DIR` (see [CI](#ci)).
+
+`e2e/.qa/` holds the state file (with the test user's token), HA's config and the runs. It ignores itself in git.
+
+## What a repo adds
+
+```text
+e2e/
+  qa.toml            config (below)
+  qa_plugin.py       Plugin subclass: tools, checks, dashboard
+  compose.fake.yml   your fake upstream, broker, simulator, ...
+  ...                whatever those need (fake server, scenarios, briefs)
+```
+
+[`examples/parcel/`](examples/parcel/) is the full set for parcel-ha.
+
+### qa.toml
+
+Paths are relative to the repo root. `${VAR}` and `${VAR:-default}` are filled from the host environment in `[ha.env]` and `[services.urls]`.
+
+```toml
+[integration]
+domain = "parcelapp"                       # required
+path = "custom_components/parcelapp"       # default: custom_components/<domain>
+entry = { api_key = "fake-key" }           # answers for a one-step config flow
+
+[ha]
+version = "stable"            # image tag; HA_AGENT_QA_HA_VERSION overrides
+port = 8124                   # on 127.0.0.1; HA_AGENT_QA_PORT overrides
+time_zone = "Australia/Sydney"
+country = "AU"
+currency = "AUD"
+unit_system = "metric"
+container_tz = "auto"         # see "Host clock" below
+config_dir = "e2e/ha-config"  # optional seeds copied into /config (configuration.yaml, .storage/, ...)
+
+[ha.env]                      # environment variables for the HA container
+PARCELAPP_API_BASE = "http://fake-parcel:8090"
+
+[services]
+compose = "e2e/compose.fake.yml"           # optional
+[services.urls]                            # host URLs your plugin uses, as ctx.url("fake")
+fake = "http://127.0.0.1:18090"
+
+[egress]
+lockdown = true               # default
+allow = ["pypi.org", "files.pythonhosted.org"]   # host or host:port (default 443)
+
+[plugin]
+module = "e2e/qa_plugin.py"   # or a dotted module name
+class = "ParcelPlugin"        # only needed if the module has several
+
+[agent]
+watch = ["custom_components/parcelapp", "README.md"]   # paths in the diff the agent reads
+max_steps = 40
+notes = """Extra instructions for the agent."""
+scenarios = ["situations the agent should cover"]
+
+[safety]
+secret_env = ["MY_API_KEY"]   # host env vars whose values must never be published
+scrub = ['1Z[0-9A-Z]{16}']    # extra regexes removed from the PR comment
+```
+
+Your compose services are attached to the test network under their service names, so HA reaches `fake-parcel` as `http://fake-parcel:8090`. Publish a port on `127.0.0.1` for your plugin to control the fake from the host.
+
+### Plugin
+
+```python
+from ha_agent_qa import Plugin, tool, check
+
+class ParcelPlugin(Plugin):
+    card_tag = "parcelapp-card"          # the custom card view_card reads and expands
+
+    def dashboard(self):                 # Lovelace config; without one there is no view_card
+        return {"views": [{"path": "parcels", "cards": [{"type": "custom:parcelapp-card"}]}]}
+
+    @tool
+    async def load_scenario(self, ctx, name: str):
+        """Replace all deliveries with a prepared scenario and refresh Home Assistant.
+
+        Args:
+            name: a name from list_scenarios
+        """
+        result = await ctx.fetch("POST", f"{ctx.url('fake')}/_admin/scenario/{name}")
+        await ctx.refresh()
+        return result
+
+    @check
+    async def sensors_available(self, ctx):
+        """No parcel sensor is unavailable at the end of the run."""
+        bad = [s["entity_id"] for s in await ctx.sensors() if s["state"] == "unavailable"]
+        assert not bad, f"unavailable: {', '.join(bad)}"
+```
+
+- **`@tool`** methods become tools for the agent. The JSON schema comes from the type hints (`str`, `int`, `float`, `bool`, `list[...]`, `dict`, `Literal[...]`, `X | None`) and the docstring (description, then a Google-style `Args:` section).
+- **`@check`** methods run after the agent, without the model. Pass by returning nothing; fail with an `assert` or by returning a message.
+- **Override when needed:** `add_entry(ctx)` for multi-step config flows, `prompt_notes()`, `before_refresh(ctx)` / `is_settled(ctx, marker)` to say when a refresh has landed (default: entity states stop changing), `comment_sections(records)` for extra comment sections, `scrub(text)`, and the hooks `on_up`, `on_bootstrap`, `on_run_start`, `on_run_end`, `on_down`.
+- **`ctx`** gives `ctx.ha.rest(...)`, `ctx.ha.ws(...)`, `ctx.fetch(method, url, body)`, `ctx.url(name)`, `ctx.entities()`, `ctx.sensors()`, `ctx.refresh()`, `ctx.cfg` and `ctx.state`.
+
+### Generic tools
+
+`read_change`, `set_profile`, `set_timezone`, `get_sensors`, `view_card`, `refresh_and_settle`, `capture_events`, `restart_ha`, `reload_entry`, `finish`.
+
+### Harness checks
+
+| Check | Fails when |
+|---|---|
+| `ha_log_errors` | The integration logged an error, or an error's traceback runs through it, during the run |
+| `ha_log_secrets` | The test token, the test password, a `secret_env` value or a token-shaped string is in HA's log |
+| `egress_locked` | The HA container can open a connection to an outside address |
+
+`run` exits 0 whatever the checks say; add `--strict-checks` to exit 1 when one fails.
+
+## Safety
+
+- **Egress.** The test network is a Docker `--internal` network: HA cannot reach the internet or your LAN. Each host in `[egress] allow` gets a forwarder that carries that host's name inside the network and passes the TCP stream through, so TLS still verifies. The host's address is resolved once, at `up`. Your own compose services keep their normal network as well, so a fake can reach out if it has to; HA cannot.
+- **Secrets.** Known secret values and token-shaped strings are removed from the transcript and report as they are written, so the run directory is safe to upload as an artifact.
+- **PII.** The PR comment also loses email addresses, IP addresses, MAC addresses, home-directory names, `key=value` credentials, your `scrub` patterns, and `@mentions` are broken so a model cannot ping people.
+- **Advisory.** The agent's report is never a merge gate. Only the harness checks are deterministic.
+
+### Host clock
+
+By default the container's clock zone is set far from HA's zone (`Pacific/Honolulu` for zones at or east of UTC, `Pacific/Kiritimati` for the rest). Code that calls `date.today()` or `datetime.fromtimestamp()` instead of using HA's zone then produces a visibly wrong date. Set `container_tz` to a zone name to choose it yourself.
+
+## CI
+
+[`.github/workflows/agent-qa.yml`](.github/workflows/agent-qa.yml) is a reusable workflow (`workflow_call`). [`examples/parcel/.github/workflows/agent-qa.yml`](examples/parcel/.github/workflows/agent-qa.yml) is a caller.
+
+**This repo has to be public before a public repo can use it.** GitHub does not let a public repo call a reusable workflow in a private one, and the runner could not install the package either. That is the supported path: make `ha-agent-qa` public, then call the workflow. Nothing in this repo is secret. If you need CI before then, copy the workflow file into the integration's repo as a template, replace `workflow_call` with your own trigger, and set a `CORE_TOKEN` secret with read access to this repo.
+
+Setup in the integration's repo:
+
+1. Create a GitHub Environment named `agent-qa` with required reviewers. Every run waits for an approval.
+2. In Tailscale, create a federated identity for the repo (issuer GitHub Actions, scope `auth_keys`, tag `tag:ci`), and store its client ID and audience as the environment secrets `TS_OAUTH_CLIENT_ID` and `TS_AUDIENCE`.
+3. Store the model's URL on the tailnet as the environment secret `AGENT_BASE_URL`.
+4. Add the caller workflow and an `agent-qa` label.
+
+For a PR from a fork, `e2e/` (qa.toml, the plugin, the fakes) is taken from the base branch (`--repo base`) and only the integration's code from the PR (`--code pr`). The PR's code runs inside the HA container, which has no route to the tailnet; nothing from the PR runs on the runner.
+
+The workflow has not been run on GitHub yet.
+
+## Limits in v0.1
+
+- `view_card` expands rows by clicking `[aria-expanded="false"]` inside `card_tag`; cards built differently need their own `@tool`.
+- HA config seeds that already contain users are not supported: onboarding creates the test user.
+- No Alexa Media Player features (CA injection, HTTP/2 push, login relay).
+
+## Development
+
+```bash
+uv run pytest
+```
