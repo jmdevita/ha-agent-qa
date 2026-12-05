@@ -147,7 +147,13 @@ Run `comment` and `leak-check` on the run folder, with the same `AGENT_*` variab
 
 ### Stage 6: CI
 
-Only when asked, since it needs the maintainer. Follow the README's [CI](../README.md#ci) section. Two surprises: CI takes `tests/agent-qa/` from the base branch, so the folder must be merged before any PR is tested; and the workflow had not run on GitHub when this guide was written.
+Only when asked. The README's [CI](../README.md#ci) section explains the design; the setup is three pieces, and the first two are the maintainer's, since they change repo settings and hold the model's key:
+
+1. **Environment, secrets and variable** (maintainer): from a checkout of ha-agent-qa, `docs/ci/setup-repo.sh OWNER/REPO`. It creates the `agent-qa` Environment (the maintainer as required reviewer, the default branch only) and asks for `AGENT_BASE_URL`, `AGENT_API_KEY` and `AGENT_MODEL` without echoing them.
+2. **Actions policy** (maintainer): in the repo's Settings > Actions > Policies, New policy > Import a ruleset, and pick [`ci/agent-qa-actions-policy.json`](ci/agent-qa-actions-policy.json). It allows `pull_request_target` for `.github/workflows/agent-qa.yml` only. GitHub has no API for this step.
+3. **Caller workflow** (you): copy [Parcel's](../examples/parcel/.github/workflows/agent-qa.yml) to `.github/workflows/agent-qa.yml`, change the `paths` filter to the integration's folder, and pin `uses: …@<tag>` and `core_ref: <tag>` to the same release.
+
+CI takes the workflow and `tests/agent-qa/` from the default branch, so nothing runs until they are merged there. The first real run is then a small PR off the default branch that touches the integration's code: it waits at "Waiting for review" until the maintainer approves it from the PR page.
 
 ## 4. `scenarios` and `prompt_notes`
 

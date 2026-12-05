@@ -3,14 +3,14 @@
 # the "agent-qa" Environment (required reviewer, default branch only) and its
 # secrets and variable. Safe to run again: it updates what is already there.
 #
-#   github/setup-repo.sh OWNER/REPO [REVIEWER]
+#   docs/ci/setup-repo.sh OWNER/REPO [REVIEWER]
 #
 # REVIEWER defaults to you (the gh login). Needs gh, logged in as a repo admin.
 # Secrets are read without echoing; press Enter at a prompt to keep the
 # current value.
 #
 # The Actions policy that allows pull_request_target has no API: import
-# github/agent-qa-actions-policy.json in the repo's Settings > Actions >
+# docs/ci/agent-qa-actions-policy.json in the repo's Settings > Actions >
 # Policies > New policy > Import a ruleset. The script reminds you at the end.
 set -euo pipefail
 
@@ -59,4 +59,4 @@ fi
 echo
 echo "Done. Still to do by hand, once per repo:"
 echo "  https://github.com/$repo/settings/actions/policies > New policy > Import a ruleset"
-echo "  and choose github/agent-qa-actions-policy.json from ha-agent-qa."
+echo "  and choose docs/ci/agent-qa-actions-policy.json from ha-agent-qa."
