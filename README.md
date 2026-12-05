@@ -166,11 +166,12 @@ By default the container's clock zone is set far from HA's zone (`Pacific/Honolu
 Setup in the integration's repo:
 
 1. Create a GitHub Environment named `agent-qa` with required reviewers. Every run waits for an approval.
-2. In Tailscale, create a federated identity for the repo (issuer GitHub Actions, scope `auth_keys`, tag `tag:ci`), and store its client ID and audience as the environment secrets `TS_OAUTH_CLIENT_ID` and `TS_AUDIENCE`.
-3. Store the model's URL on the tailnet as the environment secret `AGENT_BASE_URL`.
-4. Add the caller workflow and an `agent-qa` label.
+2. In that environment (not at repo level, so they are released only after an approval), add the secrets `AGENT_BASE_URL` (the model's public OpenAI-compatible URL) and `AGENT_API_KEY`, and the variable `AGENT_MODEL`.
+3. Add the caller workflow and an `agent-qa` label.
 
-For a PR from a fork, `e2e/` (qa.toml, the plugin, the fakes) is taken from the base branch (`--repo base`) and only the integration's code from the PR (`--code pr`). The PR's code runs inside the HA container, which has no route to the tailnet; nothing from the PR runs on the runner.
+The runner reaches the model over the public internet, so the key is the only thing protecting it. A self-hosted endpoint needs something in front of it that enforces the key (llama-swap has no key check by default: put a reverse proxy that checks the bearer token in front, or use its API-key setting if your version has one). Use a narrowly scoped key, and a spend or rate limit where the provider offers one. The key's value and the endpoint URL are removed from the transcript and the comment.
+
+For a PR from a fork, `e2e/` (qa.toml, the plugin, the fakes) is taken from the base branch (`--repo base`) and only the integration's code from the PR (`--code pr`). The PR's code runs inside the HA container, which cannot reach the model or anything else outside its allowlist; nothing from the PR runs on the runner, where the key is.
 
 The workflow has not been run on GitHub yet.
 

@@ -34,12 +34,13 @@ LOG_LINE = re.compile(r"^\S+ \S+ (ERROR|CRITICAL|WARNING) \([^)]*\) \[([^\]]+)\]
 
 def secret_values(cfg: Config, state: dict | None) -> list[str]:
     """Values that must never be published: the test user's token and
-    password, and the values of the env vars named in ``[safety] secret_env``."""
+    password, the model endpoint and its key, and the values of the env vars
+    named in ``[safety] secret_env``."""
     values = []
     for key in ("token", "password"):
         if state and state.get(key):
             values.append(state[key])
-    for name in (*cfg.secret_env, "AGENT_API_KEY"):
+    for name in (*cfg.secret_env, "AGENT_API_KEY", "AGENT_BASE_URL"):
         if os.environ.get(name):
             values.append(os.environ[name])
     return [v for v in values if len(v) >= 6]

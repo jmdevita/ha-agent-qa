@@ -1,6 +1,7 @@
 # parcel-ha: ask the agent to test a pull request.
 # Runs when a maintainer adds the "agent-qa" label, or by hand for a PR number.
-# The job then waits for approval in the "agent-qa" environment.
+# The job then waits for approval in the "agent-qa" environment, which holds
+# AGENT_BASE_URL and AGENT_API_KEY (secrets) and AGENT_MODEL (variable).
 #
 # pull_request_target is used so the run has the environment's secrets and can
 # comment on fork PRs. That is safe here because the reusable workflow never runs
@@ -20,7 +21,6 @@ on:
 permissions:
   contents: read
   pull-requests: write
-  id-token: write
 
 jobs:
   agent-qa:
@@ -28,5 +28,4 @@ jobs:
     uses: jmdevita/ha-agent-qa/.github/workflows/agent-qa.yml@main
     with:
       pr_number: ${{ github.event.pull_request.number || inputs.pr_number }}
-      model: qwen4-35b-gufo
     secrets: inherit

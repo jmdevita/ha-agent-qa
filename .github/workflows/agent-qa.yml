@@ -7,12 +7,12 @@
 #   * e2e/qa.toml (and plugin, fakes) on the base branch.
 #   * A GitHub Environment (default name "agent-qa") with required reviewers. Every
 #     run waits for one of them to approve, which is the gate for fork PRs.
-#   * In that environment, the secrets TS_OAUTH_CLIENT_ID, TS_AUDIENCE (Tailscale
-#     federated identity for this repo) and AGENT_BASE_URL (the model's OpenAI-compatible
-#     URL on the tailnet). AGENT_API_KEY if the endpoint wants one.
+#   * In that environment (not at repo level, so they are released only after an
+#     approval): the secrets AGENT_BASE_URL (the model's OpenAI-compatible URL) and
+#     AGENT_API_KEY, and the variable AGENT_MODEL (or pass the `model` input).
 #
 # Trust model: e2e/ (qa.toml, the plugin, the fakes) is always taken from the base
-# branch, so code from a PR never runs on the runner, where the tailnet is reachable.
+# branch, so code from a PR never runs on the runner, where the model's key is.
 # Only the integration's code comes from the PR, and it runs inside the Home
 # Assistant container, whose network cannot reach anything but the declared hosts.
 name: Agent QA
@@ -25,9 +25,9 @@ on:
         required: true
         type: number
       model:
-        description: Model name at the endpoint
-        required: true
+        description: Model name at the endpoint (default: the environment's AGENT_MODEL variable)
         type: string
+        default: ""
       environment:
         description: GitHub Environment that gates the run and holds the secrets
         type: string
@@ -36,18 +36,10 @@ on:
         description: Branch, tag or commit of ha-agent-qa to install
         type: string
         default: main
-      tailscale_tags:
-        description: Tags for the runner's ephemeral tailnet node
-        type: string
-        default: tag:ci
       max_steps:
         type: number
         default: 40
     secrets:
-      TS_OAUTH_CLIENT_ID:
-        required: false
-      TS_AUDIENCE:
-        required: false
       AGENT_BASE_URL:
         required: false
       AGENT_API_KEY:
@@ -59,7 +51,6 @@ on:
 permissions:
   contents: read
   pull-requests: write
-  id-token: write # Tailscale's workload identity needs a GitHub OIDC token
 
 concurrency:
   group: agent-qa-${{ inputs.pr_number }}
@@ -117,18 +108,11 @@ jobs:
           ha-agent-qa up --repo base --code pr
           ha-agent-qa bootstrap --repo base --code pr
 
-      - name: Join the tailnet
-        uses: tailscale/github-action@v4
-        with:
-          oauth-client-id: ${{ secrets.TS_OAUTH_CLIENT_ID }}
-          audience: ${{ secrets.TS_AUDIENCE }}
-          tags: ${{ inputs.tailscale_tags }}
-
       - name: Run the agent
         env:
           AGENT_BASE_URL: ${{ secrets.AGENT_BASE_URL }}
           AGENT_API_KEY: ${{ secrets.AGENT_API_KEY }}
-          AGENT_MODEL: ${{ inputs.model }}
+          AGENT_MODEL: ${{ inputs.model || vars.AGENT_MODEL }}
           BASE_REF: ${{ steps.pr.outputs.base }}
           MAX_STEPS: ${{ inputs.max_steps }}
         run: |
