@@ -162,7 +162,7 @@ Results are collected in a ledger that the core owns, as the run goes, not writt
 2. `record_result`: as soon as a behaviour is tested, the agent records what it observed, `PASS`, `FAIL` or `UNSURE`, and optionally the `view_card` screenshot that shows it.
 3. `finish`: a summary of two or three sentences, other findings, and what could not be tested.
 
-The ledger is saved as `results.json` each time it changes, so a run that times out or is cut off keeps what it recorded and still gets a comment. A planned behaviour with no recorded result is listed under "Could not test", never as passed. Every model reply counts as one step against `max_steps`. When the limit is reached, the model gets one last reply with only `record_result` and `finish` on offer, to record what it was on and write its summary. At the end the ledger becomes `report.json`, laid out as `report.md`.
+The ledger is saved as `results.json` each time it changes, so a run that times out or is cut off keeps what it recorded and still gets a comment. A planned behaviour with no recorded result is listed under "Could not test", never as passed. Every model reply counts as one step against `max_steps`. Five replies before the limit the model is told to stop starting tests. At the limit it gets a reply with only `record_result` and `finish` on offer, to record what it was on and write its summary, and if it still has not called `finish`, one last reply with `finish` alone. A tool call that returns exactly what the same tool returned before comes back with a note saying so, so a model going in circles is told to move on. At the end the ledger becomes `report.json`, laid out as `report.md`.
 
 `comment` puts them into one template, the same for every integration, in this order:
 

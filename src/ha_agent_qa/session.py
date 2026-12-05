@@ -346,7 +346,7 @@ class CoreTools:
         texts = ["\n".join(e)[:3000] for e in entries]
         if contains:
             texts = [t for t in texts if contains.lower() in t.lower()]
-        shown = texts[-max(1, min(max_entries, 500)):]
+        shown = texts[-max(1, min(int(max_entries), 500)):]  # models send absurd values (1e15)
         return {"entries": len(texts), "shown": len(shown),
                 "log": ctx.scrubber.secrets_only("\n".join(shown)) or "(no matching entries)"}
 

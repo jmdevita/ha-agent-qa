@@ -66,11 +66,18 @@ that is wrong, and what you could not test with the reason. The results are the 
 not record something as passed unless you observed it."""
 
 
-FINISH_NOW = "Few steps left: record any result you have not recorded yet, then call finish."
-WRAP_UP = ("Testing has ended: the step limit is reached. This is your last reply, and only record_result and \
-finish are available. In this one reply, call record_result for any behaviour you observed but have not recorded, \
-then call finish with your summary; anything you did not get to belongs in not_tested with the reason.")
+FINISH_SOON = 5  # replies before the limit at which the model is told to wind down
+FINISH_NOW = (f"Only {FINISH_SOON} replies are left. Stop starting new tests. Record every behaviour you have \
+observed but not recorded (UNSURE if you could not settle it), then call finish. A run that ends without \
+finish has no summary.")
+WRAP_UP = ("Testing has ended: the step limit is reached. Only record_result and finish are available. In this \
+reply, call record_result for any behaviour you observed but have not recorded, then call finish with your \
+summary; anything you did not get to belongs in not_tested with the reason.")
+LAST_CALL = ("This is your very last reply and only finish is available. Call finish now with your summary, "
+             "findings and what you could not test.")
 CLOSING = ("record_result", "finish")  # what the model may still call in the wrap-up turn
+REPEATED = ("This result is identical to the one {tool} returned at step {step}. Calling it again will not "
+            "change it: try something else, or record the behaviour as UNSURE and move on.")
 CUT_OFF = ("Your reply was cut off while you were still deliberating. Do not work it out again. Call \
 record_result for the behaviour you were on: UNSURE, with the values that disagree, if you \
 could not settle it. Then carry on, or call finish.")
@@ -155,17 +162,26 @@ async def run(cfg: Config, plugin: Plugin, *, base: str, brief: str | None, max_
         max_tokens = int(os.environ.get("AGENT_MAX_TOKENS") or 16000)
         failure = None
 
-        # Every model reply is a step. After max_steps comes one wrap-up turn in which only
-        # record_result and finish are offered, so what the model was on still gets recorded.
-        for step in range(max_steps + 1):
+        # Every model reply is a step. After max_steps comes a wrap-up reply in which only
+        # record_result and finish are offered, so what the model was on still gets recorded;
+        # if that reply does not call finish, one last reply offers finish alone.
+        allowed: tuple[str, ...] = ()
+        seen: dict[str, int] = {}  # tool name + result -> the step that first returned it
+        for step in range(max_steps + 2):
             ctx.step = step
-            closing = step == max_steps
-            if closing:
-                schemas = [sc for sc in schemas if sc["function"]["name"] in CLOSING]
+            closing = step >= max_steps
+            if step == max_steps:
+                allowed = CLOSING
                 messages.append({"role": "user", "content": WRAP_UP})
                 print(f"[{step}] step limit reached; asking for the report", flush=True)
-            elif step == max_steps - 3:
+            elif step == max_steps + 1:
+                allowed = ("finish",)
+                messages.append({"role": "user", "content": LAST_CALL})
+                print(f"[{step}] no finish yet; last call", flush=True)
+            elif step == max_steps - FINISH_SOON:
                 messages.append({"role": "user", "content": FINISH_NOW})
+            if allowed:
+                schemas = [sc for sc in schemas if sc["function"]["name"] in allowed]
             try:
                 async with ctx.http.post(f"{base_url}/chat/completions", headers=headers, timeout=timeout,
                                          json={"model": model, "messages": messages, "tools": schemas,
@@ -201,14 +217,19 @@ async def run(cfg: Config, plugin: Plugin, *, base: str, brief: str | None, max_
                     params = json.loads(raw)
                     if name not in tools:
                         raise KeyError(f"unknown tool {name}")
-                    if closing and name not in CLOSING:
-                        raise RuntimeError("testing has ended; only record_result and finish are available")
+                    if closing and name not in allowed:
+                        raise RuntimeError(f"testing has ended; only {' and '.join(allowed)} available")
                     result = await tools[name][0](ctx, **params)
                 except Exception as err:  # tool errors go back to the model
                     result = {"error": f"{type(err).__name__}: {err}"}
                 print(f"[{step}] {name} {raw[:120]}", flush=True)
                 record({"step": step, "tool": name, "args": raw, "result": result})
                 content = result if isinstance(result, str) else json.dumps(result, default=str)
+                key = f"{name}\n{content}"
+                if key in seen and seen[key] != step:  # same answer as before: the model is going in circles
+                    content += "\n\n" + REPEATED.format(tool=name, step=seen[key])
+                    record({"step": step, "repeat_of": seen[key], "repeated_tool": name})
+                seen.setdefault(key, step)
                 messages.append({"role": "tool", "tool_call_id": call.get("id"), "content": content[:MAX_RESULT]})
                 if vision and name == "view_card" and isinstance(result, dict) and "screenshot" in result:
                     data = base64.b64encode((out / result["screenshot"]).read_bytes()).decode()
