@@ -6,6 +6,7 @@ Run from the integration's repo (the one that holds e2e/qa.toml):
     ha-agent-qa bootstrap               add the integration, enable entities, build the dashboard
     ha-agent-qa run --brief pr.md       let the agent test the change; writes e2e/.qa/runs/<ts>/
     ha-agent-qa comment e2e/.qa/runs/<ts> > comment.md
+    ha-agent-qa leak-check e2e/.qa/runs/<ts> comment.md    fail if a secret is still in them
     ha-agent-qa down                    remove the stack
 
     ha-agent-qa install-browser         one-time: download the Chromium that view_card uses
@@ -63,8 +64,9 @@ def cmd_run(args) -> None:
             sys.exit(f"{var} is not set")
     cfg, plugin = _load(args)
     brief = Path(args.brief).read_text() if args.brief else None
+    diff = Path(args.diff).read_text() if args.diff else None
     out = asyncio.run(agent.run(cfg, plugin, base=args.base, brief=brief, max_steps=args.max_steps,
-                                headed=args.headed))
+                                headed=args.headed, diff=diff, commit=args.commit))
     print(f"\nReport: {out / 'report.md'}")
     print(f"RUN_DIR={out}")
     if args.strict_checks:
@@ -81,6 +83,17 @@ def cmd_comment(args) -> None:
     scrubber = safety.Scrubber(safety.secret_values(cfg, state), cfg.scrub, plugin.scrub)
     notes = Path(args.notes).read_text() if args.notes else None
     print(comment.build(Path(args.run_dir), cfg, plugin, scrubber, notes))
+
+
+def cmd_leak_check(args) -> None:
+    cfg, _ = _load(args)
+    state = stack.load_state(cfg) if cfg.state_file.exists() else None
+    secrets = safety.secret_values(cfg, state)
+    leaking = safety.leak_check(args.paths, secrets)
+    if leaking:
+        sys.exit("ha-agent-qa: a secret is still present in:\n  " + "\n  ".join(leaking) +
+                 "\nNothing should be posted or uploaded.")
+    print(f"No secrets found ({len(secrets)} known values checked, plus token-shaped strings).")
 
 
 def cmd_install_browser(args) -> None:
@@ -107,6 +120,9 @@ def main() -> None:
     p = sub.add_parser("run", parents=[common], help="let the agent test the change")
     p.add_argument("--brief", help="file with the PR description or what to focus on")
     p.add_argument("--base", default="main", help="git ref the change is compared against (default: main)")
+    p.add_argument("--diff", help="unified diff file to show the agent instead of running git diff "
+                                  "(CI, where the code under test is not a git checkout)")
+    p.add_argument("--commit", help="commit under test, for the report header (default: git HEAD of the code)")
     p.add_argument("--max-steps", type=int, help="default: [agent] max_steps in qa.toml, else 40")
     p.add_argument("--headed", action="store_true", help="show the browser")
     p.add_argument("--strict-checks", action="store_true", help="exit 1 if a harness check fails")
@@ -116,6 +132,11 @@ def main() -> None:
     p.add_argument("run_dir")
     p.add_argument("--notes", help="markdown file of findings a person checked; shown first")
     p.set_defaults(fn=cmd_comment)
+
+    p = sub.add_parser("leak-check", parents=[common],
+                       help="fail if a secret is still in the given files or folders (run before publishing)")
+    p.add_argument("paths", nargs="+")
+    p.set_defaults(fn=cmd_leak_check)
 
     p = sub.add_parser("install-browser", help="download Chromium for view_card")
     p.add_argument("--with-deps", action="store_true", help="also install system libraries (Linux CI)")

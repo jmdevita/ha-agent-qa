@@ -29,8 +29,9 @@ Needs Docker and uv. Any OpenAI-compatible endpoint works; set `AGENT_API_KEY` i
 |---|---|
 | `up` | Creates the network, starts your compose services and Home Assistant, onboards HA and saves a token |
 | `bootstrap` | Sets HA's zone and units, adds the config entry, enables entities that are off by default, builds the test dashboard |
-| `run --brief FILE [--base main]` | The agent session, then the harness checks. Writes `e2e/.qa/runs/<timestamp>/` |
+| `run --brief FILE [--base main]` | The agent session, then the harness checks. Writes `e2e/.qa/runs/<timestamp>/`. `--diff FILE` supplies the diff instead of `git diff` |
 | `comment RUN_DIR [--notes FILE]` | Prints the PR comment for a run. `--notes` puts a reviewer's findings first |
+| `leak-check PATH...` | Fails if a known secret or a token-shaped string is in the given files or folders |
 | `down` | Removes the stack. Runs are kept |
 
 All commands take `--repo DIR` (default: current directory), `--config FILE`, and `--code DIR` (see [CI](#ci)).
@@ -179,10 +180,20 @@ For a PR from a fork, `e2e/` (qa.toml, the plugin, the fakes) is taken from the 
 **This goes against GitHub's general advice, on purpose.** GitHub's guidance for `pull_request_target` is that PR code is only ever read, never executed, in a job that holds secrets. Here it is executed, but only inside the HA container, because the agent needs the model's key and a running copy of the PR's code at the same time. Three things keep that acceptable, and none of them should be removed alone:
 
 - a reviewer approves each run, and should read the PR's diff first;
-- the PR's code is mounted read-only into a container with no route out, and no step runs it on the runner (the checkout step sets `allow-unsafe-pr-checkout: true` for that reason);
+- the PR's code reaches the runner as plain files and a diff from GitHub's API, never as a git checkout, is mounted read-only into a container with no route out, and no step runs it on the runner;
 - the model key is narrowly scoped and limited, so that a container escape would cost little.
 
+After the run, a `leak-check` step searches the comment and every file of the run for the key, the endpoint URL, the test user's token and password, and token-shaped strings. If it finds one, the job fails and nothing is posted or uploaded.
+
 Third-party actions in the workflow are pinned to full commit SHAs.
+
+#### About `allow-unsafe-pr-checkout`
+
+The usual way to get a PR's code is `actions/checkout`. Under `pull_request_target` it refuses to fetch a fork's PR unless the step sets `allow-unsafe-pr-checkout: true`. The flag changes nothing about the job: it adds no protection and removes none. GitHub introduced it so that fetching a stranger's code into a job with secrets cannot happen by accident, because the usual next step (installing or testing that code on the runner) hands the stranger those secrets.
+
+This workflow does not use `actions/checkout` for the PR, so it does not set the flag. It downloads the PR's files and diff from GitHub's API, which also means git never processes untrusted content. That is a different route to the same place, not a safer place: a fork's files are still on a runner that holds the model's key. What keeps it safe is the rule the flag exists to enforce, and it applies here unchanged: **no step may execute anything from the PR on the runner.** The files are only mounted read-only into the Home Assistant container, and the diff is only text for the agent. If you ever add a step that installs, imports, builds or tests the PR's code on the runner, the key is exposed to every PR you approve.
+
+The realistic risk as built: to reach the key, a PR's code would have to break out of the container on a GitHub-hosted runner. If it did, it would get the model key (scope it and cap its spend) and a token that can read the repo and write PR comments, not push code.
 
 The workflow has not been run on GitHub yet.
 

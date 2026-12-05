@@ -82,7 +82,7 @@ async def run_checks(ctx: Session, plugin: Plugin) -> list[dict]:
 
 
 async def run(cfg: Config, plugin: Plugin, *, base: str, brief: str | None, max_steps: int | None,
-              headed: bool = False) -> Path:
+              headed: bool = False, diff: str | None = None, commit: str | None = None) -> Path:
     base_url, model = os.environ["AGENT_BASE_URL"].rstrip("/"), os.environ["AGENT_MODEL"]
     api_key = os.environ.get("AGENT_API_KEY")
     vision = os.environ.get("AGENT_VISION") == "1"
@@ -101,7 +101,7 @@ async def run(cfg: Config, plugin: Plugin, *, base: str, brief: str | None, max_
     report = None
     step = 0
 
-    async with Session(cfg, plugin, out, base=base, brief=brief, headed=headed) as ctx:
+    async with Session(cfg, plugin, out, base=base, brief=brief, diff=diff, headed=headed) as ctx:
         log = (out / "transcript.jsonl").open("w")
 
         def record(entry: dict) -> None:
@@ -161,8 +161,8 @@ async def run(cfg: Config, plugin: Plugin, *, base: str, brief: str | None, max_
         checks = await run_checks(ctx, plugin)
         await plugin.on_run_end(ctx)
         log.close()
-        commit = subprocess.run(["git", "rev-parse", "--short", "HEAD"], cwd=cfg.code_root,
-                                capture_output=True, text=True).stdout.strip()
+        commit = (commit or "")[:7] or subprocess.run(["git", "rev-parse", "--short", "HEAD"], cwd=cfg.code_root,
+                                                      capture_output=True, text=True).stdout.strip()
         (out / "checks.json").write_text(json.dumps(checks, indent=2))
         (out / "meta.json").write_text(json.dumps({
             "model": model, "commit": commit, "base": base, "ha_version": ha_version, "domain": cfg.domain,

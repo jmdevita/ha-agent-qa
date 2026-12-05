@@ -52,18 +52,30 @@ CARD_TEXT_JS = """(tag) => {
 }"""
 
 
+def filter_diff(diff: str, watch: list[str]) -> str:
+    """Keep the files of a unified diff that are under one of the watched paths."""
+    prefixes = [w.rstrip("/") for w in watch]
+    kept = []
+    for chunk in re.split(r"(?m)^(?=diff --git )", diff):
+        match = re.match(r"diff --git a/(\S+) b/(\S+)", chunk)
+        if match and any(p == w or p.startswith(w + "/") for p in match.groups() for w in prefixes):
+            kept.append(chunk)
+    return "".join(kept)
+
+
 class Session:
     """Everything a tool needs: the config, the plugin, an HA client, an HTTP
     session for the repo's fakes, and (on first use) a browser page."""
 
     def __init__(self, cfg: Config, plugin: Plugin, out: Path | None = None, *, base: str = "main",
-                 brief: str | None = None, headed: bool = False):
+                 brief: str | None = None, diff: str | None = None, headed: bool = False):
         self.cfg = cfg
         self.plugin = plugin
         self.state = stack.load_state(cfg)
         self.out = out
         self.base = base
         self.brief = brief
+        self.diff = diff
         self.headed = headed
         self.started = time.time()
         self.console: list[str] = []
@@ -160,11 +172,15 @@ class CoreTools:
     @tool
     async def read_change(self, ctx: Session):
         """The brief (PR description or what to focus on), if given, and the diff of the change under test."""
-        diff = subprocess.run(["git", "diff", f"{ctx.base}...HEAD", "--", *ctx.cfg.watch],
-                              cwd=ctx.cfg.code_root, capture_output=True, text=True)
-        if diff.returncode != 0:
-            raise RuntimeError(f"git diff failed: {diff.stderr.strip()[:300]}")
-        text = f"# Brief\n{ctx.brief or '(no brief given)'}\n\n# Diff {ctx.base}...HEAD\n{diff.stdout}"
+        if ctx.diff is not None:  # given as a file (CI): the code under test is not a git checkout
+            diff, title = filter_diff(ctx.diff, ctx.cfg.watch), "Diff"
+        else:
+            proc = subprocess.run(["git", "diff", f"{ctx.base}...HEAD", "--", *ctx.cfg.watch],
+                                  cwd=ctx.cfg.code_root, capture_output=True, text=True)
+            if proc.returncode != 0:
+                raise RuntimeError(f"git diff failed: {proc.stderr.strip()[:300]}")
+            diff, title = proc.stdout, f"Diff {ctx.base}...HEAD"
+        text = f"# Brief\n{ctx.brief or '(no brief given)'}\n\n# {title}\n{diff}"
         return text[:MAX_CHANGE] + ("\n[diff truncated]" if len(text) > MAX_CHANGE else "")
 
     @tool

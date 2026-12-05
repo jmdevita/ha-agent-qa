@@ -1,5 +1,6 @@
 """Unit tests for the parts that need no Docker: schemas, scrubbing, log scan, comment counts."""
 
+from pathlib import Path
 from typing import Literal
 
 from ha_agent_qa import tool
@@ -86,3 +87,26 @@ def test_find_secrets_reports_no_values():
 def test_result_counts():
     report = "| Setup | Expected | Observed | Result |\n|---|---|---|---|\n| a | b | c | PASS |\n| a | b | c | **FAIL** |\n| PASS | b | c | UNSURE |"
     assert result_counts(report) == {"PASS": 1, "FAIL": 1, "UNSURE": 1}
+
+
+def test_filter_diff_keeps_watched_paths():
+    from ha_agent_qa.session import filter_diff
+
+    diff = ("diff --git a/README.md b/README.md\n+a\n"
+            "diff --git a/custom_components/x/sensor.py b/custom_components/x/sensor.py\n+b\n"
+            "diff --git a/custom_components/xy/a.py b/custom_components/xy/a.py\n+c\n"
+            "diff --git a/e2e/qa_plugin.py b/e2e/qa_plugin.py\n+d\n")
+    out = filter_diff(diff, ["custom_components/x", "README.md"])
+    assert "+a" in out and "+b" in out and "+c" not in out and "+d" not in out
+
+
+def test_leak_check(tmp_path):
+    from ha_agent_qa.safety import leak_check
+
+    (tmp_path / "run").mkdir()
+    (tmp_path / "run" / "ok.md").write_text("nothing here")
+    (tmp_path / "run" / "shot.png").write_bytes(b"\x89PNG\x00 my-secret-1 \xff")
+    (tmp_path / "comment.md").write_text("eyJhbGciOiJIUzI1.eyJzdWIiOiIxMjM0NTY3.SflKxwRJSMeKKF2QT4")
+    found = leak_check([tmp_path / "run", tmp_path / "comment.md"], ["my-secret-1"])
+    assert sorted(Path(f).name for f in found) == ["comment.md", "shot.png"]
+    assert leak_check([tmp_path / "run" / "ok.md"], ["my-secret-1"]) == []

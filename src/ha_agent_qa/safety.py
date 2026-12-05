@@ -111,6 +111,24 @@ def scan_log(log: str, domain: str) -> dict:
     return {"integration": integration, "other": other}
 
 
+def leak_check(paths: list, secrets: list[str]) -> list[str]:
+    """Files under ``paths`` that still hold a known secret value or a
+    JWT-shaped token. Every file is searched as bytes, images included."""
+    from pathlib import Path
+
+    needles = [s.encode() for s in secrets]
+    jwt = re.compile(JWT.pattern.encode())
+    files = []
+    for path in map(Path, paths):
+        files += [f for f in path.rglob("*") if f.is_file()] if path.is_dir() else [path]
+    leaking = []
+    for file in files:
+        data = file.read_bytes()
+        if any(n in data for n in needles) or jwt.search(data):
+            leaking.append(str(file))
+    return leaking
+
+
 def find_secrets(text: str, secrets: list[str]) -> list[dict]:
     """Where secrets appear in ``text``: line numbers and kinds, never values."""
     hits = []
