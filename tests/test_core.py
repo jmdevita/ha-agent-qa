@@ -346,3 +346,26 @@ def test_planned_item_the_model_explained_is_listed_once():
     data = from_ledger(ledger, "s", [], [{"behaviour": "B in other profiles (B2)", "reason": "ran out of steps"}])
     assert [(n["behaviour"], n["reason"]) for n in data["not_tested"]] == [
         ("B in other profiles (B2)", "ran out of steps"), ("C", "Planned, but no result was recorded")]
+
+
+def test_local_commit_marks_uncommitted_integration_changes(tmp_path):
+    import subprocess
+    from types import SimpleNamespace
+
+    from ha_agent_qa.agent import local_commit
+
+    git = lambda *a: subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@t", *a], cwd=tmp_path,
+                                    check=True, capture_output=True)
+    code = tmp_path / "custom_components" / "x"
+    code.mkdir(parents=True)
+    (code / "a.py").write_text("1")
+    git("init", "-q")
+    git("add", ".")
+    git("commit", "-qm", "c")
+    cfg = SimpleNamespace(code_root=tmp_path, integration_path=code)
+    clean = local_commit(cfg)
+    assert clean and "+" not in clean
+    (tmp_path / "README.md").write_text("elsewhere")  # outside the integration: not marked
+    assert local_commit(cfg) == clean
+    (code / "a.py").write_text("2")
+    assert local_commit(cfg) == f"{clean} + uncommitted"

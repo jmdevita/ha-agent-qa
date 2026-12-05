@@ -11,17 +11,17 @@ Each integration repo adds a small `tests/agent-qa/` folder: a `qa.toml`, a plug
 In the integration's repo:
 
 ```bash
-uvx --from git+https://github.com/jmdevita/ha-agent-qa@v0.1.0 ha-agent-qa install-browser   # once
-uvx --from git+https://github.com/jmdevita/ha-agent-qa@v0.1.0 ha-agent-qa up
-uvx --from git+https://github.com/jmdevita/ha-agent-qa@v0.1.0 ha-agent-qa bootstrap
+uvx --from git+https://github.com/jmdevita/ha-agent-qa@v0.1.1 ha-agent-qa install-browser   # once
+uvx --from git+https://github.com/jmdevita/ha-agent-qa@v0.1.1 ha-agent-qa up
+uvx --from git+https://github.com/jmdevita/ha-agent-qa@v0.1.1 ha-agent-qa bootstrap
 
 export AGENT_BASE_URL=http://<host>:11434/v1 AGENT_MODEL=<model>
-uvx --from git+https://github.com/jmdevita/ha-agent-qa@v0.1.0 ha-agent-qa run --brief pr.md
-uvx --from git+https://github.com/jmdevita/ha-agent-qa@v0.1.0 ha-agent-qa comment tests/agent-qa/.work/runs/<timestamp> > comment.md
-uvx --from git+https://github.com/jmdevita/ha-agent-qa@v0.1.0 ha-agent-qa down
+uvx --from git+https://github.com/jmdevita/ha-agent-qa@v0.1.1 ha-agent-qa run --brief pr.md
+uvx --from git+https://github.com/jmdevita/ha-agent-qa@v0.1.1 ha-agent-qa comment tests/agent-qa/.work/runs/<timestamp> > comment.md
+uvx --from git+https://github.com/jmdevita/ha-agent-qa@v0.1.1 ha-agent-qa down
 ```
 
-`uv tool install git+https://github.com/jmdevita/ha-agent-qa@v0.1.0` gives you a plain `ha-agent-qa` command instead.
+`uv tool install git+https://github.com/jmdevita/ha-agent-qa@v0.1.1` gives you a plain `ha-agent-qa` command instead.
 
 Needs Docker and uv. Any OpenAI-compatible endpoint works; set `AGENT_API_KEY` if it wants a key and `AGENT_VISION=1` to send screenshots to a vision model.
 
@@ -49,7 +49,7 @@ tests/agent-qa/
   ...                whatever those need (fake server, scenarios, briefs)
 ```
 
-[`examples/parcel/`](examples/parcel/) is the full set for parcel-ha: these three files, the fake Parcel server and scenarios that `compose.fake.yml` mounts, and the CI caller.
+[`examples/parcel/`](examples/parcel/) is the full set for parcel-ha: these three files, the fake Parcel server and scenarios that `compose.fake.yml` mounts, and the CI caller. It also needs one change in the integration itself: base URLs that `[ha.env]` can override (see section 2.2 of the [setup guide](docs/adding-to-your-integration.md)).
 
 Step-by-step setup, written for an agent to follow: [docs/adding-to-your-integration.md](docs/adding-to-your-integration.md).
 

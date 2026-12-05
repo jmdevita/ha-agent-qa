@@ -91,6 +91,15 @@ def system_prompt(cfg: Config, plugin: Plugin) -> str:
     return "\n\n".join(parts)
 
 
+def local_commit(cfg: Config) -> str:
+    """HEAD of the code under test, marked when the integration's folder has
+    changes that are not committed, since those are what was tested."""
+    git = lambda *a: subprocess.run(["git", *a], cwd=cfg.code_root, capture_output=True, text=True).stdout.strip()
+    head = git("rev-parse", "--short", "HEAD")
+    dirty = git("status", "--porcelain", "--", str(cfg.integration_path))
+    return f"{head} + uncommitted" if head and dirty else head
+
+
 async def run_checks(ctx: Session, plugin: Plugin) -> list[dict]:
     results = []
     for owner in (CoreChecks(), plugin):
@@ -215,8 +224,7 @@ async def run(cfg: Config, plugin: Plugin, *, base: str, brief: str | None, max_
         checks = await run_checks(ctx, plugin)
         await plugin.on_run_end(ctx)
         log.close()
-        commit = (commit or "")[:7] or subprocess.run(["git", "rev-parse", "--short", "HEAD"], cwd=cfg.code_root,
-                                                      capture_output=True, text=True).stdout.strip()
+        commit = (commit or "")[:7] or local_commit(cfg)
         (out / "checks.json").write_text(json.dumps(checks, indent=2))
         (out / "meta.json").write_text(json.dumps({
             "model": model, "commit": commit, "base": base, "ha_version": ha_version, "domain": cfg.domain,

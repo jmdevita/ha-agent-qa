@@ -6,7 +6,9 @@ from __future__ import annotations
 from ha_agent_qa import Plugin, check, tool
 
 NOTES = """Parcel data comes from a fake Parcel API you control with set_deliveries and \
-load_scenario. Both refresh Home Assistant for you.
+load_scenario. set_api_failure makes every API call fail with an HTTP status, to test \
+error handling and recovery; clear it with 0 when done. All three refresh Home \
+Assistant for you.
 
 Dates in set_deliveries may use relative tokens so they stay valid on any day: \
 "{{now-3d|%d.%m.%Y %H:%M}}", "{{now+2h|%Y-%m-%dT%H:%M:%SZ}}" (units m, h, d; \
@@ -71,6 +73,17 @@ class ParcelPlugin(Plugin):
         await ctx.refresh()
         served = await ctx.fetch("GET", f"{ctx.url('fake')}/_admin/deliveries")
         return {**result, "as_served": served["deliveries"]}
+
+    @tool
+    async def set_api_failure(self, ctx, status: int = 0):
+        """Make every Parcel API call fail with this HTTP status, for example 401, 429 (sent with Retry-After: 60) or 500, then refresh Home Assistant. Pass 0 to make the API work again. The deliveries are kept, so they come back once the failure is cleared.
+
+        Args:
+            status: HTTP status for every call, or 0 to clear the failure
+        """
+        result = await ctx.fetch("POST", f"{ctx.url('fake')}/_admin/fail", {"status": status or None})
+        await ctx.refresh()
+        return result
 
     # Checks
 

@@ -18,7 +18,7 @@ tests/agent-qa/
 - Work on a branch. Do not change the integration's code unless section 2.2 leaves no other way; then keep it minimal and report it.
 - Everything in the fake, the scenarios and `qa.toml` is invented: no real credential, account, address, name or tracking number.
 - Run `ha-agent-qa down` before you finish unless asked to leave the stack up.
-- Install the core and its browser as in the README's [Quick start](../README.md#quick-start). Until `v0.1.0` is tagged, install from a local checkout instead: `uv tool install --editable /path/to/ha-agent-qa`.
+- Install the core and its browser as in the README's [Quick start](../README.md#quick-start). To try unreleased changes, install from a local checkout instead: `uv tool install --editable /path/to/ha-agent-qa`.
 
 ## 1. Survey the integration
 
@@ -56,8 +56,10 @@ Write these answers down before designing anything.
 Home Assistant has no route out, so the integration must be given the fake's address: its compose service name and container port, for example `http://fake-parcel:8090`. In order of preference:
 
 1. a config-flow field (host, base URL, proxy);
-2. an environment variable the integration already reads, set under `[ha.env]` (Parcel does this);
-3. a few lines making the hardcoded base URL overridable by an environment variable, defaulting to the real one. Only when 1 and 2 are impossible; report it.
+2. an environment variable the integration already reads, set under `[ha.env]`;
+3. a few lines making the hardcoded base URL overridable by an environment variable, defaulting to the real one, then set under `[ha.env]`. Only when 1 and 2 are impossible; report it.
+
+Parcel needs option 3: its base URLs are constants, so `const.py` reads `PARCELAPP_API_BASE` and `PARCELAPP_WEB_BASE` (falling back to the real hosts) and `services.py` builds its URLs from them. The example's `[ha.env]` does nothing without that change. Check for an override in the integration's default branch, not in an old branch or PR: a missing one shows up as a config flow that cannot connect.
 
 Never add the real upstream to `[egress] allow` to get around this.
 
