@@ -120,8 +120,32 @@ class Session:
         self.final: dict | None = None  # the report, once finish accepts it
         self.ledger: list[dict] = []  # planned behaviours and their recorded results
         self.step = 0  # the agent's current step, for the ledger
+        self.expected: list[list] = []  # [first, end) log lines where errors were forced on purpose
+        self.data: dict | None = None  # the test data in place, as the plugin last declared it
         self.scrubber = safety.Scrubber(safety.secret_values(cfg, self.state), cfg.scrub, plugin.scrub)
         self._pw = self._browser = self._page = None
+
+    def expect_errors(self, on: bool = True):
+        """Say that errors the integration logs from now on are expected (on) or
+        no longer (off). A plugin tool that makes an API fail on purpose calls
+        this, so ha_log_errors reports those errors without failing the run."""
+        mark = len(stack.ha_logs(self.cfg, since=self.started).splitlines())
+        open_ = bool(self.expected) and self.expected[-1][1] is None
+        if on and not open_:
+            self.expected.append([mark, None])
+        elif not on and open_:
+            self.expected[-1][1] = mark
+
+    def data_source(self, name: str, *, made_by_agent: bool = False):
+        """Say what test data is now in place. A plugin tool that loads data calls
+        this: a prepared scenario by name, or data the agent wrote itself. Each
+        recorded result keeps the source in place at the time, and the report marks
+        results that rest on data the agent made."""
+        self.data = {"source": name, "made_by_agent": made_by_agent}
+
+    def is_expected(self, line: int) -> bool:
+        """Whether a log line falls in a window set with expect_errors."""
+        return any(first <= line and (end is None or line < end) for first, end in self.expected)
 
     async def __aenter__(self):
         self.http = aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=60))
@@ -370,6 +394,9 @@ class CoreTools:
             texts = [t for t in texts if contains.lower() in t.lower()]
         shown = texts[-max(1, min(int(max_entries), 500)):]  # models send absurd values (1e15)
         return {"entries": len(texts), "shown": len(shown),
+                # The container's clock zone is set far from HA's on purpose (to catch host-clock bugs).
+                "timestamps": f"in the container's clock zone ({ctx.state.get('container_tz') or 'unknown'}), "
+                              "which differs from Home Assistant's time zone on purpose; that is not a bug",
                 "log": ctx.scrubber.secrets_only("\n".join(shown)) or "(no matching entries)"}
 
     @tool
@@ -388,6 +415,13 @@ class CoreTools:
             data: the service data, including entity_id or device_id targets
             return_response: for services that return data; they must be called this way
         """
+        # HA answers an unknown service with a bare "400: Bad Request", so say what exists instead.
+        services = {d["domain"]: d["services"] for d in await ctx.ha.rest("GET", "/api/services")}
+        if domain not in services:
+            raise ValueError(f"no service domain {domain!r}. Domains: {', '.join(sorted(services))}")
+        if service not in services[domain]:
+            raise ValueError(f"no service {domain}.{service}. Services in {domain}: "
+                             f"{', '.join(sorted(services[domain]))}")
         query = "?return_response" if return_response else ""
         return await ctx.ha.rest("POST", f"/api/services/{domain}/{service}{query}", data or {})
 
@@ -470,7 +504,7 @@ class CoreTools:
             repro: for FAIL, the exact data that reproduces it
             evidence: file name of the view_card screenshot that shows it, if there is one
         """
-        entry = reports.record(ctx.ledger, id, result, observed, setup, repro, evidence, ctx.step)
+        entry = reports.record(ctx.ledger, id, result, observed, setup, repro, evidence, ctx.step, data=ctx.data)
         ctx.save_ledger()
         return {"recorded": entry["id"], "expected": entry["expected"], "observed": entry["observed"],
                 "result": entry["result"], "still_to_test": [e["id"] for e in ctx.ledger if not e["result"]]}
@@ -490,12 +524,18 @@ class CoreChecks:
 
     @check
     async def ha_log_errors(self, ctx: Session):
-        """The integration logged no errors during the run."""
+        """The integration logged no errors during the run, apart from those while a failure was forced on purpose."""
         log = ANSI.sub("", stack.ha_logs(ctx.cfg, since=ctx.started))
         found = safety.scan_log(log, ctx.cfg.domain)
-        if found["integration"]:
-            first = ctx.scrubber.public(found["integration"][0])
-            return f"{len(found['integration'])} error(s) from the integration. First:\n{first}"
+        errors = list(zip(found["integration"], found["integration_lines"]))
+        real = [e for e, line in errors if not ctx.is_expected(line)]
+        expected = len(errors) - len(real)
+        note = f"{expected} error(s) logged while a failure was forced on purpose were not counted."
+        if real:
+            first = ctx.scrubber.public(real[0])
+            return f"{len(real)} error(s) from the integration. First:\n{first}" + (f"\n{note}" if expected else "")
+        if expected:
+            return {"passed": True, "detail": note}
 
     @check
     async def ha_log_secrets(self, ctx: Session):

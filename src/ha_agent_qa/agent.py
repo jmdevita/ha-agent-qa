@@ -9,6 +9,8 @@ Environment:
     AGENT_MAX_TOKENS most tokens in one reply, reasoning included (default 16000). A reply
                      cut off here is told to stop deliberating and call finish
     AGENT_TIMEOUT    seconds to wait for one reply (default 900)
+    AGENT_REQUEST    JSON object of extra fields for every model request, e.g.
+                     {"reasoning_effort": "high"}; merged over qa.toml's [agent.request]
 
 A reply that fails or times out ends the session, not the run: the checks still
 run and the report says why there is none.
@@ -47,7 +49,12 @@ only the tools given.
 How to work:
 1. Call read_change to see what changed and why. Then call plan with the behaviours \
 the change claims or implies, including edge cases, and what each should do. Say what \
-you expect concretely (the date, the string, the state), so it can be compared.
+you expect concretely (the date, the string, the state), so it can be compared. Use the \
+prepared test data first: where the tools offer prepared items that state what to \
+expect, test those and take their expectations as given. Make up your own data only for \
+what the prepared data does not cover. An expectation must follow from the change, the \
+notes below or a prepared item; if it rests on your own reading of a term they do not \
+define, a result that differs is UNSURE, not FAIL.
 2. For each behaviour: put the test data in place with the tools, set the HA time zone \
 and the user's language/date/time format as needed, then check what the entities \
 report (get_sensors){card_step}. Then call record_result for that behaviour straight \
@@ -76,6 +83,8 @@ summary; anything you did not get to belongs in not_tested with the reason.")
 LAST_CALL = ("This is your very last reply and only finish is available. Call finish now with your summary, "
              "findings and what you could not test.")
 CLOSING = ("record_result", "finish")  # what the model may still call in the wrap-up turn
+FAILING = ("{tool} has now failed {count} times in a row. Read the error instead of trying variations: "
+           "if what you need does not exist, test something else or record the behaviour as UNSURE.")
 REPEATED = ("This result is identical to the one {tool} returned at step {step}. Calling it again will not "
             "change it: try something else, or record the behaviour as UNSURE and move on.")
 CUT_OFF = ("Your reply was cut off while you were still deliberating. Do not work it out again. Call \
@@ -100,6 +109,22 @@ def system_prompt(cfg: Config, plugin: Plugin) -> str:
     return "\n\n".join(parts)
 
 
+def request_fields(cfg: Config) -> dict:
+    """Extra fields for every model request: qa.toml's [agent.request], then
+    AGENT_REQUEST (a JSON object) over it. They may override temperature and
+    max_tokens, but not the model, messages or tools."""
+    fields = dict(cfg.request)
+    raw = os.environ.get("AGENT_REQUEST", "").strip()
+    if raw:
+        extra = json.loads(raw)
+        if not isinstance(extra, dict):
+            raise ValueError("AGENT_REQUEST must be a JSON object")
+        fields.update(extra)
+    for key in ("model", "messages", "tools"):
+        fields.pop(key, None)
+    return fields
+
+
 def local_commit(cfg: Config) -> str:
     """HEAD of the code under test, marked when the integration's folder has
     changes that are not committed, since those are what was tested."""
@@ -116,9 +141,13 @@ async def run_checks(ctx: Session, plugin: Plugin) -> list[dict]:
             entry = {"name": name, "description": " ".join((fn.__doc__ or "").split())}
             try:
                 outcome = await fn(ctx)
-                failed = isinstance(outcome, str) or outcome is False
-                entry.update(status="fail" if failed else "pass",
-                             detail=outcome if isinstance(outcome, str) else "")
+                if isinstance(outcome, dict):  # {"passed": bool, "detail": str}
+                    entry.update(status="pass" if outcome.get("passed", True) else "fail",
+                                 detail=str(outcome.get("detail", "")))
+                else:
+                    failed = isinstance(outcome, str) or outcome is False
+                    entry.update(status="fail" if failed else "pass",
+                                 detail=outcome if isinstance(outcome, str) else "")
             except AssertionError as err:
                 entry.update(status="fail", detail=str(err) or "assertion failed")
             except Exception as err:  # a broken check is not a failed check
@@ -160,6 +189,9 @@ async def run(cfg: Config, plugin: Plugin, *, base: str, brief: str | None, max_
         headers = {"Authorization": f"Bearer {api_key}"} if api_key else {}
         timeout = aiohttp.ClientTimeout(total=float(os.environ.get("AGENT_TIMEOUT") or 900))
         max_tokens = int(os.environ.get("AGENT_MAX_TOKENS") or 16000)
+        extra = request_fields(cfg)
+        if extra:
+            print(f"Extra request fields: {', '.join(sorted(extra))}", flush=True)
         failure = None
 
         # Every model reply is a step. After max_steps comes a wrap-up reply in which only
@@ -167,6 +199,7 @@ async def run(cfg: Config, plugin: Plugin, *, base: str, brief: str | None, max_
         # if that reply does not call finish, one last reply offers finish alone.
         allowed: tuple[str, ...] = ()
         seen: dict[str, int] = {}  # tool name + result -> the step that first returned it
+        failures: dict[str, int] = {}  # tool name -> errors in a row
         for step in range(max_steps + 2):
             ctx.step = step
             closing = step >= max_steps
@@ -184,11 +217,12 @@ async def run(cfg: Config, plugin: Plugin, *, base: str, brief: str | None, max_
                 schemas = [sc for sc in schemas if sc["function"]["name"] in allowed]
             try:
                 async with ctx.http.post(f"{base_url}/chat/completions", headers=headers, timeout=timeout,
-                                         json={"model": model, "messages": messages, "tools": schemas,
-                                               "temperature": 0.2, "max_tokens": max_tokens}) as resp:
+                                         json={"temperature": 0.2, "max_tokens": max_tokens, **extra,
+                                               "model": model, "messages": messages, "tools": schemas}) as resp:
                     if resp.status >= 400:
                         raise RuntimeError(f"model endpoint returned {resp.status}: {(await resp.text())[:300]}")
-                    choice = (await resp.json())["choices"][0]
+                    body = await resp.json()
+                    choice = body["choices"][0]
             except (RuntimeError, aiohttp.ClientError, asyncio.TimeoutError, LookupError, ValueError) as err:
                 # The work so far is in the transcript; keep it and still run the checks.
                 failure = f"the model request failed at step {step} ({type(err).__name__}: {err})".replace(" ()", "")
@@ -200,7 +234,14 @@ async def run(cfg: Config, plugin: Plugin, *, base: str, brief: str | None, max_
             if reply.get("tool_calls"):
                 msg["tool_calls"] = reply["tool_calls"]
             messages.append(msg)
-            record({"step": step, "assistant": msg})
+            entry = {"step": step, "assistant": msg}
+            # The model's thinking, where the server returns it; kept for the transcript, not sent back.
+            reasoning = reply.get("reasoning_content") or reply.get("reasoning")
+            if reasoning:
+                entry["reasoning"] = reasoning[:20_000]  # a longer line would be cut and unreadable
+            if body.get("usage"):
+                entry["usage"] = body["usage"]
+            record(entry)
             if not reply.get("tool_calls"):
                 cut = choice.get("finish_reason") == "length"
                 if cut:
@@ -225,6 +266,12 @@ async def run(cfg: Config, plugin: Plugin, *, base: str, brief: str | None, max_
                 print(f"[{step}] {name} {raw[:120]}", flush=True)
                 record({"step": step, "tool": name, "args": raw, "result": result})
                 content = result if isinstance(result, str) else json.dumps(result, default=str)
+                if isinstance(result, dict) and "error" in result and set(result) == {"error"}:
+                    failures[name] = failures.get(name, 0) + 1
+                    if failures[name] >= 3:  # different errors each time escape the repeat check below
+                        content += "\n\n" + FAILING.format(tool=name, count=failures[name])
+                else:
+                    failures[name] = 0
                 key = f"{name}\n{content}"
                 if key in seen and seen[key] != step:  # same answer as before: the model is going in circles
                     content += "\n\n" + REPEATED.format(tool=name, step=seen[key])
@@ -252,6 +299,7 @@ async def run(cfg: Config, plugin: Plugin, *, base: str, brief: str | None, max_
         (out / "meta.json").write_text(json.dumps({
             "model": model, "commit": commit, "base": base, "ha_version": ha_version, "domain": cfg.domain,
             "steps": step + 1, "max_steps": max_steps, "vision": vision, "container_tz": ctx.state.get("container_tz"),
+            "request": extra,
         }, indent=2))
         if ctx.final:
             reports.check_evidence(ctx.final, reports.screenshots(out, reports.load_transcript(out)))

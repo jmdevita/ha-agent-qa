@@ -53,12 +53,13 @@ class ParcelPlugin(Plugin):
 
     @tool
     async def load_scenario(self, ctx, name: str):
-        """Replace all deliveries with a prepared scenario and refresh Home Assistant.
+        """Replace all deliveries with a prepared scenario and refresh Home Assistant. Returns what the integration should show for each parcel that states it ("expected"): test those first and take them as given.
 
         Args:
             name: a name from list_scenarios
         """
         result = await ctx.fetch("POST", f"{ctx.url('fake')}/_admin/scenario/{name}")
+        ctx.data_source(f"scenario {name}")
         await ctx.refresh()
         return result
 
@@ -70,6 +71,7 @@ class ParcelPlugin(Plugin):
             deliveries: delivery objects in the Parcel API's shape
         """
         result = await ctx.fetch("POST", f"{ctx.url('fake')}/_admin/deliveries", deliveries)
+        ctx.data_source("set_deliveries", made_by_agent=True)  # its FAILs are marked in the report
         await ctx.refresh()
         served = await ctx.fetch("GET", f"{ctx.url('fake')}/_admin/deliveries")
         return {**result, "as_served": served["deliveries"]}
@@ -81,8 +83,12 @@ class ParcelPlugin(Plugin):
         Args:
             status: HTTP status for every call, or 0 to clear the failure
         """
+        if status:
+            ctx.expect_errors(True)  # errors logged while it fails are on purpose, not a failed run
         result = await ctx.fetch("POST", f"{ctx.url('fake')}/_admin/fail", {"status": status or None})
         await ctx.refresh()
+        if not status:
+            ctx.expect_errors(False)
         return result
 
     # Checks

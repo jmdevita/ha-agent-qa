@@ -57,6 +57,7 @@ class Config:
     scenarios: list[str] = field(default_factory=list)
     watch: list[str] = field(default_factory=list)
     max_steps: int = 40
+    request: dict = field(default_factory=dict)  # extra fields for every model request
 
     # [safety]
     secret_env: list[str] = field(default_factory=list)
@@ -150,9 +151,10 @@ def load(root: Path | str = ".", config: Path | str | None = None, code_root: Pa
         plugin_module=plugin.get("module"),
         plugin_class=plugin.get("class"),
         notes=agent.get("notes", ""),
-        scenarios=list(agent.get("scenarios", [])),
+        scenarios=[_scenario(s) for s in agent.get("scenarios", [])],
         watch=list(agent.get("watch", [str(integration_path.relative_to(code))])),
         max_steps=int(agent.get("max_steps", 40)),
+        request=dict(agent.get("request") or {}),
         secret_env=list(safety.get("secret_env", [])),
         scrub=list(safety.get("scrub", [])),
     )
@@ -161,3 +163,12 @@ def load(root: Path | str = ".", config: Path | str | None = None, code_root: Pa
     if cfg.ha_config_dir and not cfg.ha_config_dir.is_dir():
         raise ConfigError(f"[ha] config_dir not found: {cfg.ha_config_dir}")
     return cfg
+
+
+def _scenario(item) -> str:
+    """A situation to cover: a string, or a table with ``situation`` and ``expect``."""
+    if isinstance(item, dict):
+        if not item.get("situation"):
+            raise ConfigError("[agent] scenarios: a table needs `situation`")
+        return f"{item['situation']}. Expected: {item['expect']}" if item.get("expect") else str(item["situation"])
+    return str(item)

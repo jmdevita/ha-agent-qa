@@ -11,19 +11,19 @@ Each integration repo adds a small `tests/agent-qa/` folder: a `qa.toml`, a plug
 In the integration's repo:
 
 ```bash
-uvx --from git+https://github.com/jmdevita/ha-agent-qa@v0.1.3 ha-agent-qa install-browser   # once
-uvx --from git+https://github.com/jmdevita/ha-agent-qa@v0.1.3 ha-agent-qa up
-uvx --from git+https://github.com/jmdevita/ha-agent-qa@v0.1.3 ha-agent-qa bootstrap
+uvx --from git+https://github.com/jmdevita/ha-agent-qa@v0.1.4 ha-agent-qa install-browser   # once
+uvx --from git+https://github.com/jmdevita/ha-agent-qa@v0.1.4 ha-agent-qa up
+uvx --from git+https://github.com/jmdevita/ha-agent-qa@v0.1.4 ha-agent-qa bootstrap
 
 export AGENT_BASE_URL=http://<host>:11434/v1 AGENT_MODEL=<model>
-uvx --from git+https://github.com/jmdevita/ha-agent-qa@v0.1.3 ha-agent-qa run --brief pr.md
-uvx --from git+https://github.com/jmdevita/ha-agent-qa@v0.1.3 ha-agent-qa comment tests/agent-qa/.work/runs/<timestamp> > comment.md
-uvx --from git+https://github.com/jmdevita/ha-agent-qa@v0.1.3 ha-agent-qa down
+uvx --from git+https://github.com/jmdevita/ha-agent-qa@v0.1.4 ha-agent-qa run --brief pr.md
+uvx --from git+https://github.com/jmdevita/ha-agent-qa@v0.1.4 ha-agent-qa comment tests/agent-qa/.work/runs/<timestamp> > comment.md
+uvx --from git+https://github.com/jmdevita/ha-agent-qa@v0.1.4 ha-agent-qa down
 ```
 
-`uv tool install git+https://github.com/jmdevita/ha-agent-qa@v0.1.3` gives you a plain `ha-agent-qa` command instead.
+`uv tool install git+https://github.com/jmdevita/ha-agent-qa@v0.1.4` gives you a plain `ha-agent-qa` command instead.
 
-Needs Docker and uv. Any OpenAI-compatible endpoint works; set `AGENT_API_KEY` if it wants a key and `AGENT_VISION=1` to send screenshots to a vision model.
+Needs Docker and uv. Any OpenAI-compatible endpoint works; set `AGENT_API_KEY` if it wants a key and `AGENT_VISION=1` to send screenshots to a vision model. Thinking settings are the server's defaults unless you set `[agent.request]` in qa.toml or `AGENT_REQUEST` (a JSON object, e.g. `{"reasoning_effort": "high"}`); the model's reasoning, where the server returns it, and token usage are kept in `transcript.jsonl`.
 
 | Command | What it does |
 |---|---|
@@ -95,7 +95,11 @@ class = "ParcelPlugin"        # only needed if the module has several
 watch = ["custom_components/parcelapp", "README.md"]   # paths in the diff the agent reads
 max_steps = 40
 notes = """Extra instructions for the agent."""
-scenarios = ["situations the agent should cover"]
+scenarios = ["situations the agent should cover",
+             { situation = "an ambiguous date like 04.11.2026", expect = "shown as 4 Nov, with a guess marker" }]
+
+[agent.request]   # extra fields for every model request, e.g. thinking settings
+reasoning_effort = "high"   # or chat_template_kwargs = { enable_thinking = true }
 
 [safety]
 secret_env = ["MY_API_KEY"]   # host env vars whose values must never be published
@@ -135,9 +139,10 @@ class ParcelPlugin(Plugin):
 ```
 
 - **`@tool`** methods become tools for the agent. The JSON schema comes from the type hints (`str`, `int`, `float`, `bool`, `list[...]`, `dict`, `Literal[...]`, `X | None`) and the docstring (description, then a Google-style `Args:` section).
-- **`@check`** methods run after the agent, without the model. Pass by returning nothing; fail with an `assert` or by returning a message.
+- **`@check`** methods run after the agent, without the model. Pass by returning nothing; fail with an `assert` or by returning a message; return `{"passed": True, "detail": "..."}` to pass with a note.
 - **Override when needed:** `add_entry(ctx)` for multi-step config flows, `prompt_notes()`, `before_refresh(ctx)` / `is_settled(ctx, marker)` to say when a refresh has landed (default: entity states stop changing), `scrub(text)`, and the hooks `on_up`, `on_bootstrap`, `on_run_start`, `on_run_end`, `on_down`.
-- **`ctx`** gives `ctx.ha.rest(...)`, `ctx.ha.ws(...)`, `ctx.fetch(method, url, body)`, `ctx.url(name)`, `ctx.entities()`, `ctx.sensors()`, `ctx.refresh()`, `ctx.cfg` and `ctx.state`.
+- **`ctx`** gives `ctx.ha.rest(...)`, `ctx.ha.ws(...)`, `ctx.fetch(method, url, body)`, `ctx.url(name)`, `ctx.entities()`, `ctx.sensors()`, `ctx.refresh()`, `ctx.cfg` and `ctx.state`. A tool that makes an API fail on purpose calls `ctx.expect_errors(True)` before and `ctx.expect_errors(False)` once it is cleared; the `ha_log_errors` check then reports errors logged in between without failing the run (see the Parcel example's `set_api_failure`).
+- **Prepared data first.** The agent is told to test prepared data before making up its own, and to take a prepared item's stated expectation as given. A tool that loads data calls `ctx.data_source("scenario NAME")`, or `ctx.data_source("set_deliveries", made_by_agent=True)` for data the agent wrote; a FAIL on agent-made data is marked in the report, so readers can tell it from a failure on prepared data. In the Parcel example a scenario's delivery may carry `"qa_expect": "..."`: the fake API never serves it, and `load_scenario` returns it to the agent.
 
 ### Generic tools
 

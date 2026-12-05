@@ -194,8 +194,10 @@ def ha_logs(cfg: Config, since: float | None = None) -> str:
     args = ["logs"]
     if since:
         args += ["--since", str(int(since))]
-    proc = subprocess.run(["docker", *args, names(cfg)["ha"]], capture_output=True, text=True)
-    return proc.stdout + proc.stderr
+    # One stream, in order, so a line keeps its position as the log grows.
+    proc = subprocess.run(["docker", *args, names(cfg)["ha"]], stdout=subprocess.PIPE,
+                          stderr=subprocess.STDOUT, text=True)
+    return proc.stdout
 
 
 def ha_exec(cfg: Config, *cmd: str) -> subprocess.CompletedProcess:

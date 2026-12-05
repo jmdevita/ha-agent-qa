@@ -1,6 +1,8 @@
 """Unit tests for the parts that need no Docker: schemas, scrubbing, log scan, comment counts."""
 
+import asyncio
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Literal
 
 from ha_agent_qa import tool
@@ -388,7 +390,8 @@ def test_read_log_filters_entries(monkeypatch):
         "\x1b[32m2026-12-05 10:00:03.000 INFO (MainThread) [custom_components.parcelapp] coloured\x1b[0m",
     ])
     monkeypatch.setattr(stack, "ha_logs", lambda cfg, since=None: log)
-    ctx = SimpleNamespace(cfg=SimpleNamespace(domain="parcelapp"), started=0, scrubber=Scrubber(["sekrit-value"]))
+    ctx = SimpleNamespace(cfg=SimpleNamespace(domain="parcelapp"), started=0, scrubber=Scrubber(["sekrit-value"]),
+                          state={"container_tz": "Pacific/Honolulu"})
     read = lambda **kw: asyncio.run(CoreTools().read_log(ctx, **kw))
 
     everything = read()
@@ -399,6 +402,7 @@ def test_read_log_filters_entries(monkeypatch):
     assert read(contains="COLOURED")["entries"] == 1
     assert read(max_entries=1)["log"].endswith("coloured")  # the newest
     assert read(contains="nothing")["log"] == "(no matching entries)"
+    assert "Pacific/Honolulu" in everything["timestamps"]
 
 
 def test_comment_footer_says_artifacts_need_a_login(tmp_path):
@@ -423,3 +427,87 @@ def test_plugin_dashboard_passes_entities_only_when_accepted():
     assert plugin_dashboard(New(None), ents) == {"ids": ["sensor.shop_orders"]}
     assert plugin_dashboard(New(None)) == {"ids": []}  # outside bootstrap: no entities
     assert plugin_dashboard(Plugin(None), ents) is None
+
+
+def test_call_service_names_what_exists():
+    import asyncio
+    from types import SimpleNamespace
+
+    import pytest
+
+    from ha_agent_qa.session import CoreTools
+
+    calls = []
+
+    async def rest(method, path, body=None):
+        calls.append((method, path))
+        if path == "/api/services":
+            return [{"domain": "etsyapp", "services": {"fire_test_event": {}, "refresh": {}}},
+                    {"domain": "homeassistant", "services": {"update_entity": {}}}]
+        return []
+
+    ctx = SimpleNamespace(ha=SimpleNamespace(rest=rest))
+    call = lambda d, s: asyncio.run(CoreTools().call_service(ctx, d, s))
+    with pytest.raises(ValueError, match=r"no service device_registry.update_device|no service domain 'device_registry'"):
+        call("device_registry", "update_device")
+    with pytest.raises(ValueError, match=r"Services in etsyapp: fire_test_event, refresh"):
+        call("etsyapp", "nope")
+    assert call("etsyapp", "refresh") == [] and calls[-1] == ("POST", "/api/services/etsyapp/refresh")
+
+
+def test_expected_errors_window(monkeypatch):
+    from ha_agent_qa import stack
+    from ha_agent_qa.session import CoreChecks, Session
+
+    error = ("2026-12-05 06:42:22.421 ERROR (MainThread) [custom_components.parcelapp.coordinator] "
+             "Error fetching data: 500")
+    info = "2026-12-05 06:42:20.000 INFO (MainThread) [homeassistant.core] fine"
+    log = [info]
+    monkeypatch.setattr(stack, "ha_logs", lambda cfg, since=None: "\n".join(log))
+    ctx = Session.__new__(Session)
+    ctx.cfg = SimpleNamespace(domain="parcelapp")
+    ctx.started, ctx.expected = 0, []
+    ctx.scrubber = Scrubber([])
+
+    ctx.expect_errors(True)
+    log.append(error)
+    ctx.expect_errors(False)
+    result = asyncio.run(CoreChecks().ha_log_errors(ctx))
+    assert result == {"passed": True, "detail": "1 error(s) logged while a failure was forced on purpose were not counted."}
+
+    log.append(error)  # after the window: a real error
+    result = asyncio.run(CoreChecks().ha_log_errors(ctx))
+    assert isinstance(result, str) and result.startswith("1 error(s) from the integration")
+
+
+def test_request_fields(monkeypatch):
+    from ha_agent_qa.agent import request_fields
+
+    cfg = SimpleNamespace(request={"reasoning_effort": "medium", "model": "x"})
+    monkeypatch.setenv("AGENT_REQUEST", '{"reasoning_effort": "high", "chat_template_kwargs": {"enable_thinking": true}}')
+    assert request_fields(cfg) == {"reasoning_effort": "high", "chat_template_kwargs": {"enable_thinking": True}}
+    monkeypatch.setenv("AGENT_REQUEST", "[1]")
+    try:
+        request_fields(cfg)
+        raise AssertionError("a list must be refused")
+    except ValueError:
+        pass
+
+
+def test_scenario_with_expectation():
+    from ha_agent_qa.config import _scenario
+
+    assert _scenario("no parcels") == "no parcels"
+    assert _scenario({"situation": "an ambiguous date", "expect": "4 Nov"}) == "an ambiguous date. Expected: 4 Nov"
+
+
+def test_agent_made_fail_is_marked():
+    from ha_agent_qa import report as reports
+
+    ledger = [{"id": "B1", "behaviour": "ambiguous date", "expected": "4 Nov", "result": None},
+              {"id": "B2", "behaviour": "recent date", "expected": "2 days ago", "result": None}]
+    reports.record(ledger, "B1", "FAIL", "11 Apr", data={"source": "set_deliveries", "made_by_agent": True})
+    reports.record(ledger, "B2", "FAIL", "now", data={"source": "scenario pr106-dates", "made_by_agent": False})
+    text = reports.render(reports.from_ledger(ledger, "Two fails."))
+    assert "1 of these rest on test data the agent made" in text
+    assert "⚠️ made by the agent" in text and "prepared: scenario pr106-dates" in text
