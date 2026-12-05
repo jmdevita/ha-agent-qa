@@ -1,0 +1,330 @@
+"""The context (``ctx``) handed to tools, checks and plugin hooks, plus the
+generic tools and checks every integration gets."""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import re
+import subprocess
+import time
+from pathlib import Path
+from typing import Literal
+
+import aiohttp
+
+from . import safety, stack
+from .config import Config
+from .ha import HA
+from .plugin import Plugin, check, tool
+
+MAX_CHANGE = 120_000  # characters of brief + diff shown to the model; roughly 30k tokens
+
+EXPAND_ONE_JS = """(tag) => {
+  const walk = (root) => {
+    for (const el of root.querySelectorAll('*')) {
+      if (el.tagName === tag && el.shadowRoot) {
+        const row = el.shadowRoot.querySelector('[aria-expanded="false"]');
+        if (row) { row.click(); return true; }
+      }
+      if (el.shadowRoot && walk(el.shadowRoot)) return true;
+    }
+    return false;
+  };
+  return walk(document);
+}"""
+
+CARD_TEXT_JS = """(tag) => {
+  const found = [];
+  const walk = (root) => {
+    for (const el of root.querySelectorAll('*')) {
+      if (el.tagName === tag) { found.push(el); if (tag === 'HA-CARD') continue; }
+      if (el.shadowRoot) walk(el.shadowRoot);
+    }
+  };
+  walk(document);
+  // innerText of the rendered card: what a person sees, without styles or hidden parts
+  return found.map((el) => {
+    const root = el.shadowRoot || el;
+    const card = tag === 'HA-CARD' ? el : (root.querySelector('ha-card') || root.firstElementChild || el);
+    return (card.innerText || '').replace(/[ \\t]+/g, ' ').replace(/\\s*\\n\\s*/g, '\\n').trim();
+  });
+}"""
+
+
+class Session:
+    """Everything a tool needs: the config, the plugin, an HA client, an HTTP
+    session for the repo's fakes, and (on first use) a browser page."""
+
+    def __init__(self, cfg: Config, plugin: Plugin, out: Path | None = None, *, base: str = "main",
+                 brief: str | None = None, headed: bool = False):
+        self.cfg = cfg
+        self.plugin = plugin
+        self.state = stack.load_state(cfg)
+        self.out = out
+        self.base = base
+        self.brief = brief
+        self.headed = headed
+        self.started = time.time()
+        self.console: list[str] = []
+        self.shots = 0
+        self.scrubber = safety.Scrubber(safety.secret_values(cfg, self.state), cfg.scrub, plugin.scrub)
+        self._pw = self._browser = self._page = None
+
+    async def __aenter__(self):
+        self.http = aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=60))
+        self.ha = HA(self.http, self.state["ha_url"], self.state["token"])
+        return self
+
+    async def __aexit__(self, *exc):
+        await self.ha.close()
+        await self.http.close()
+        if self._browser:
+            await self._browser.close()
+            await self._pw.stop()
+
+    # Helpers for plugins ----------------------------------------------------
+
+    def url(self, name: str) -> str:
+        """Host URL of a repo service, from ``[services.urls]`` in qa.toml."""
+        return self.cfg.urls[name].rstrip("/")
+
+    async def fetch(self, method: str, url: str, body=None):
+        """JSON request to one of the repo's own services (its fake upstream)."""
+        async with self.http.request(method, url, json=body) as resp:
+            data = await resp.json(content_type=None)
+            if resp.status >= 400:
+                raise RuntimeError(f"{method} {url} -> {resp.status}: {str(data)[:300]}")
+            return data
+
+    async def entities(self) -> list[dict]:
+        """Entity registry entries that belong to the integration."""
+        registry = await self.ha.ws("config/entity_registry/list")
+        return [e for e in registry if e["platform"] == self.cfg.domain]
+
+    async def sensors(self) -> list[dict]:
+        """Current state and attributes of the integration's entities."""
+        ids = {e["entity_id"] for e in await self.entities()}
+        return [{"entity_id": s["entity_id"], "state": s["state"], "attributes": s["attributes"]}
+                for s in await self.ha.rest("GET", "/api/states") if s["entity_id"] in ids]
+
+    async def refresh(self) -> dict:
+        """Ask the integration to update and wait until it has settled."""
+        ids = [e["entity_id"] for e in await self.entities() if not e.get("disabled_by")]
+        if not ids:
+            raise RuntimeError(f"no enabled {self.cfg.domain} entities; is the integration set up?")
+        marker = await self.plugin.before_refresh(self)
+        # The first refresh after a restart can be answered from cache, so ask again if needed.
+        for attempt in range(1, 4):
+            await self.ha.rest("POST", "/api/services/homeassistant/update_entity", {"entity_id": ids})
+            previous = None
+            for _ in range(8):
+                await asyncio.sleep(1)
+                settled = await self.plugin.is_settled(self, marker)
+                if settled is None:  # no plugin rule: settled when states stop changing
+                    snapshot = json.dumps(await self.sensors(), sort_keys=True, default=str)
+                    settled = snapshot == previous
+                    previous = snapshot
+                if settled:
+                    await asyncio.sleep(1)  # let state writes land
+                    return {"refreshed": True, "attempts": attempt}
+        raise RuntimeError("the integration did not settle after 3 refresh attempts")
+
+    async def page(self):
+        if self._page is None:
+            from playwright.async_api import async_playwright
+
+            self._pw = await async_playwright().start()
+            self._browser = await self._pw.chromium.launch(headless=not self.headed)
+            context = await self._browser.new_context(viewport={"width": 1100, "height": 1000})
+            url = self.state["ha_url"]
+            tokens = {"hassUrl": url, "clientId": f"{url}/", "access_token": self.state["token"],
+                      "refresh_token": "", "token_type": "Bearer", "expires_in": 10**9, "expires": 10**13}
+            await context.add_init_script(f"localStorage.setItem('hassTokens', {json.dumps(json.dumps(tokens))});")
+            self._page = await context.new_page()
+            self._page.on("console", lambda m: m.type == "error" and self.console.append(m.text))
+            self._page.on("pageerror", lambda e: self.console.append(f"pageerror: {e}"))
+        return self._page
+
+    def dashboard_url(self) -> str | None:
+        dashboard = self.plugin.dashboard()
+        if not dashboard:
+            return None
+        view = (dashboard.get("views") or [{}])[0].get("path", 0)
+        return f"{self.state['ha_url']}/{self.cfg.dashboard_path}/{view}"
+
+
+class CoreTools:
+    """The generic tools. Methods take ``ctx`` like plugin tools do."""
+
+    @tool
+    async def read_change(self, ctx: Session):
+        """The brief (PR description or what to focus on), if given, and the diff of the change under test."""
+        diff = subprocess.run(["git", "diff", f"{ctx.base}...HEAD", "--", *ctx.cfg.watch],
+                              cwd=ctx.cfg.code_root, capture_output=True, text=True)
+        if diff.returncode != 0:
+            raise RuntimeError(f"git diff failed: {diff.stderr.strip()[:300]}")
+        text = f"# Brief\n{ctx.brief or '(no brief given)'}\n\n# Diff {ctx.base}...HEAD\n{diff.stdout}"
+        return text[:MAX_CHANGE] + ("\n[diff truncated]" if len(text) > MAX_CHANGE else "")
+
+    @tool
+    async def set_profile(self, ctx: Session, language: str | None = None,
+                          date_format: Literal["language", "system", "DMY", "MDY", "YMD"] | None = None,
+                          time_format: Literal["language", "system", "12", "24"] | None = None,
+                          time_zone: Literal["local", "server"] | None = None):
+        """Set the test user's profile (Profile > General). Omitted fields keep their value.
+
+        Args:
+            language: e.g. en, en-AU, en-GB, de
+            date_format: language follows the language's convention
+            time_format: 12 or 24 hour clock, or follow the language
+            time_zone: show times in the browser's zone (local) or Home Assistant's (server)
+        """
+        current = (await ctx.ha.ws("frontend/get_user_data", key="language")).get("value") or {}
+        value = {"language": "en", "number_format": "language", "time_format": "language",
+                 "date_format": "language", "time_zone": "local", "first_weekday": "language", **current}
+        for key, new in (("language", language), ("date_format", date_format),
+                         ("time_format", time_format), ("time_zone", time_zone)):
+            if new:
+                value[key] = new
+        await ctx.ha.ws("frontend/set_user_data", key="language", value=value)
+        return value
+
+    @tool
+    async def set_timezone(self, ctx: Session, zone: str):
+        """Set Home Assistant's time zone. The container's own clock zone stays as it is.
+
+        Args:
+            zone: IANA name, e.g. Australia/Sydney
+        """
+        await ctx.ha.ws("config/core/update", time_zone=zone)
+        return {"time_zone": zone, "container_tz": ctx.state.get("container_tz")}
+
+    @tool
+    async def get_sensors(self, ctx: Session):
+        """Current state and attributes of every entity of the integration."""
+        return await ctx.sensors()
+
+    @tool
+    async def view_card(self, ctx: Session, label: str = "card", expand: bool = True):
+        """Open the test dashboard in a browser and return the text of each card, plus browser console errors. Also saves a screenshot.
+
+        Args:
+            label: short name for the screenshot
+            expand: open every collapsed row of the card first (default true)
+        """
+        url = ctx.dashboard_url()
+        if not url:
+            raise RuntimeError("this integration has no test dashboard")
+        tag = (ctx.plugin.card_tag or "ha-card").upper()
+        page = await ctx.page()
+        ctx.console.clear()
+        await page.goto(url, wait_until="networkidle")
+        await page.wait_for_timeout(1500)
+        if expand and ctx.plugin.card_tag:
+            # Rows open one at a time; re-query after each click because the card re-renders.
+            for _ in range(30):
+                if not await page.evaluate(EXPAND_ONE_JS, tag):
+                    break
+                await page.wait_for_timeout(150)
+        texts = await page.evaluate(CARD_TEXT_JS, tag)
+        result = {"cards": texts, "console_errors": list(ctx.console)}
+        if ctx.out:
+            ctx.shots += 1
+            name = f"{ctx.shots:02d}-{re.sub(r'[^A-Za-z0-9]+', '-', label)[:40]}.png"
+            await page.screenshot(path=ctx.out / name, full_page=True)
+            result["screenshot"] = name
+        if not texts:
+            result["note"] = f"no {tag.lower()} found on the page"
+        return result
+
+    @tool
+    async def refresh_and_settle(self, ctx: Session):
+        """Make the integration fetch fresh data now and wait until its entities have settled."""
+        return await ctx.refresh()
+
+    @tool
+    async def capture_events(self, ctx: Session, since_seconds: float = 60, event_type: str | None = None,
+                             include_state_changed: bool = False):
+        """Home Assistant bus events fired recently (newest last, at most 100).
+
+        Args:
+            since_seconds: how far back to look
+            event_type: only events of this type
+            include_state_changed: state_changed events are left out unless true
+        """
+        events = ctx.ha.events_since(time.time() - since_seconds)
+        if event_type:
+            events = [e for e in events if e["event_type"] == event_type]
+        elif not include_state_changed:
+            events = [e for e in events if e["event_type"] != "state_changed"]
+        return [{"event_type": e["event_type"], "time_fired": e["time_fired"], "data": e["data"]}
+                for e in events[-100:]]
+
+    @tool
+    async def restart_ha(self, ctx: Session):
+        """Restart Home Assistant and wait until it is running again. Use it to test restore and startup behaviour."""
+        try:
+            await ctx.ha.rest("POST", "/api/services/homeassistant/restart", {})
+        except (RuntimeError, aiohttp.ClientError):
+            pass  # the connection often drops as HA goes down
+        await asyncio.sleep(8)
+        await ctx.ha.wait_running()
+        config = await ctx.ha.rest("GET", "/api/config")
+        return {"state": config.get("state"), "version": config.get("version")}
+
+    @tool
+    async def reload_entry(self, ctx: Session):
+        """Reload the integration's config entries, as Settings > Reload does."""
+        entries = await ctx.ha.rest("GET", f"/api/config/config_entries/entry?domain={ctx.cfg.domain}")
+        for entry in entries:
+            await ctx.ha.rest("POST", f"/api/config/config_entries/entry/{entry['entry_id']}/reload")
+        await asyncio.sleep(2)
+        after = await ctx.ha.rest("GET", f"/api/config/config_entries/entry?domain={ctx.cfg.domain}")
+        return [{"title": e.get("title"), "state": e.get("state")} for e in after]
+
+    @tool
+    async def finish(self, ctx: Session, report: str):
+        """End the session with the final markdown report.
+
+        Args:
+            report: the full report in markdown
+        """
+        return "report received"
+
+
+ANSI = re.compile(r"\x1b\[[0-9;]*m")
+
+
+class CoreChecks:
+    """Checks the core runs after every agent session."""
+
+    @check
+    async def ha_log_errors(self, ctx: Session):
+        """The integration logged no errors during the run."""
+        log = ANSI.sub("", stack.ha_logs(ctx.cfg, since=ctx.started))
+        found = safety.scan_log(log, ctx.cfg.domain)
+        if found["integration"]:
+            first = ctx.scrubber.public(found["integration"][0])
+            return f"{len(found['integration'])} error(s) from the integration. First:\n{first}"
+
+    @check
+    async def ha_log_secrets(self, ctx: Session):
+        """No token, password or declared secret appears in the Home Assistant log."""
+        log = stack.ha_logs(ctx.cfg)
+        hits = safety.find_secrets(log, ctx.scrubber.secrets)
+        if hits:
+            kinds = sorted({h["kind"] for h in hits})
+            return f"{len(hits)} log line(s) hold a secret ({', '.join(kinds)}); first at log line {hits[0]['line']}"
+
+    @check
+    async def egress_locked(self, ctx: Session):
+        """Home Assistant cannot reach hosts outside the allowlist."""
+        if not ctx.cfg.lockdown:
+            return "egress lockdown is turned off in qa.toml"
+        probe = ("import socket,sys\n"
+                 "try:\n socket.create_connection(('1.1.1.1',443),timeout=4); print('open')\n"
+                 "except OSError: print('blocked')")
+        result = stack.ha_exec(ctx.cfg, "python3", "-c", probe)
+        if "blocked" not in result.stdout:
+            return f"the container reached 1.1.1.1:443 ({result.stdout.strip() or result.stderr.strip()[:200]})"
