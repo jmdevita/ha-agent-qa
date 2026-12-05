@@ -11,17 +11,17 @@ Each integration repo adds a small `tests/agent-qa/` folder: a `qa.toml`, a plug
 In the integration's repo:
 
 ```bash
-uvx --from git+https://github.com/jmdevita/ha-agent-qa@v0.1.4 ha-agent-qa install-browser   # once
-uvx --from git+https://github.com/jmdevita/ha-agent-qa@v0.1.4 ha-agent-qa up
-uvx --from git+https://github.com/jmdevita/ha-agent-qa@v0.1.4 ha-agent-qa bootstrap
+uvx --from git+https://github.com/jmdevita/ha-agent-qa@v0.1.5 ha-agent-qa install-browser   # once
+uvx --from git+https://github.com/jmdevita/ha-agent-qa@v0.1.5 ha-agent-qa up
+uvx --from git+https://github.com/jmdevita/ha-agent-qa@v0.1.5 ha-agent-qa bootstrap
 
 export AGENT_BASE_URL=http://<host>:11434/v1 AGENT_MODEL=<model>
-uvx --from git+https://github.com/jmdevita/ha-agent-qa@v0.1.4 ha-agent-qa run --brief pr.md
-uvx --from git+https://github.com/jmdevita/ha-agent-qa@v0.1.4 ha-agent-qa comment tests/agent-qa/.work/runs/<timestamp> > comment.md
-uvx --from git+https://github.com/jmdevita/ha-agent-qa@v0.1.4 ha-agent-qa down
+uvx --from git+https://github.com/jmdevita/ha-agent-qa@v0.1.5 ha-agent-qa run --brief pr.md
+uvx --from git+https://github.com/jmdevita/ha-agent-qa@v0.1.5 ha-agent-qa comment tests/agent-qa/.work/runs/<timestamp> > comment.md
+uvx --from git+https://github.com/jmdevita/ha-agent-qa@v0.1.5 ha-agent-qa down
 ```
 
-`uv tool install git+https://github.com/jmdevita/ha-agent-qa@v0.1.4` gives you a plain `ha-agent-qa` command instead.
+`uv tool install git+https://github.com/jmdevita/ha-agent-qa@v0.1.5` gives you a plain `ha-agent-qa` command instead.
 
 Needs Docker and uv. Any OpenAI-compatible endpoint works; set `AGENT_API_KEY` if it wants a key and `AGENT_VISION=1` to send screenshots to a vision model. Thinking settings are the server's defaults unless you set `[agent.request]` in qa.toml or `AGENT_REQUEST` (a JSON object, e.g. `{"reasoning_effort": "high"}`); the model's reasoning, where the server returns it, and token usage are kept in `transcript.jsonl`.
 
@@ -188,6 +188,7 @@ Empty parts are left out. The summary and the results are the model's own claims
 **Screenshots.** A result can name the `view_card` screenshot that shows it. The core keeps the name only if that file exists in the run, so an invented name is dropped; it cannot tell whether the picture shows what the model says. In the tables the name is a link when `comment` is told where things were uploaded:
 
 - `--artifact-url URL`: the whole run. Every screenshot name and the footer link here; a click downloads the run's zip.
+- `--artifact-name NAME`: the run artifact's name. The footer then shows `gh run download RUN_ID -n NAME`; plain `gh run download RUN_ID` fails, because the single-screenshot artifacts are raw PNGs, not zips.
 - `evidence RUN_DIR OUT` copies the screenshots that results point at (failed first, at most 8) into `OUT/slot1`, `OUT/slot2`, ..., one file each. Upload each slot as a file of its own and pass `--evidence-dir OUT --evidence-url 1=URL --evidence-url 2=URL ...`; those screenshots then link to the picture itself.
 - `--run-url URL`: the CI run, linked in the footer.
 

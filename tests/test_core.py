@@ -332,7 +332,8 @@ def test_screenshot_links(tmp_path):
     (tmp_path / "report.json").write_text(json.dumps(data))
     out = build(tmp_path, SimpleNamespace(marker="<!-- m -->"), Plugin(None), Scrubber([]),
                 artifact_url="https://x/artifacts/1", run_url="https://x/runs/9",
-                screenshot_urls={"02-b.png": "https://x/artifacts/2"})
+                screenshot_urls={"02-b.png": "https://x/artifacts/2"}, artifact_name="agent-qa-run-44")
+    assert "`gh run download 9 -n agent-qa-run-44`" in out
     assert "[`02-b.png`](https://x/artifacts/2)" in out      # its own upload
     assert "[`01-a.png`](https://x/artifacts/1)" in out      # falls back to the whole run
     assert "[the run's artifact](https://x/artifacts/1) · [workflow run](https://x/runs/9)" in out
