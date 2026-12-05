@@ -5,4 +5,4 @@ dist/
 *.egg-info/
 .pytest_cache/
 # Per-repo working directory (state, HA config, runs). It also ignores itself.
-.qa/
+.work/

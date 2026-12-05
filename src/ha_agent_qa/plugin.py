@@ -1,6 +1,6 @@
 """The per-repo plugin: what a repo adds on top of the generic core.
 
-A repo's ``e2e/qa_plugin.py`` subclasses :class:`Plugin`::
+A repo's ``tests/agent-qa/qa_plugin.py`` subclasses :class:`Plugin`::
 
     from ha_agent_qa import Plugin, tool, check
 

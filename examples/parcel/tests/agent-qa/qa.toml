@@ -21,7 +21,7 @@ PARCELAPP_API_BASE = "http://fake-parcel:8090"
 PARCELAPP_WEB_BASE = "http://fake-parcel:8090"
 
 [services]
-compose = "e2e/compose.fake.yml"
+compose = "tests/agent-qa/compose.fake.yml"
 
 [services.urls]
 fake = "http://127.0.0.1:${FAKE_PARCEL_PORT:-18090}"
@@ -32,7 +32,7 @@ fake = "http://127.0.0.1:${FAKE_PARCEL_PORT:-18090}"
 allow = []
 
 [plugin]
-module = "e2e/qa_plugin.py"
+module = "tests/agent-qa/qa_plugin.py"
 
 [agent]
 watch = ["custom_components/parcelapp", "README.md"]

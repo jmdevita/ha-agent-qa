@@ -1,12 +1,12 @@
 """ha-agent-qa: end-to-end and agent QA for a Home Assistant custom integration.
 
-Run from the integration's repo (the one that holds e2e/qa.toml):
+Run from the integration's repo (the one that holds tests/agent-qa/qa.toml):
 
     ha-agent-qa up                      start the stack and onboard Home Assistant
     ha-agent-qa bootstrap               add the integration, enable entities, build the dashboard
-    ha-agent-qa run --brief pr.md       let the agent test the change; writes e2e/.qa/runs/<ts>/
-    ha-agent-qa comment e2e/.qa/runs/<ts> > comment.md
-    ha-agent-qa leak-check e2e/.qa/runs/<ts> comment.md    fail if a secret is still in them
+    ha-agent-qa run --brief pr.md       let the agent test the change; writes tests/agent-qa/.work/runs/<ts>/
+    ha-agent-qa comment tests/agent-qa/.work/runs/<ts> > comment.md
+    ha-agent-qa leak-check tests/agent-qa/.work/runs/<ts> comment.md    fail if a secret is still in them
     ha-agent-qa down                    remove the stack
 
     ha-agent-qa install-browser         one-time: download the Chromium that view_card uses
@@ -105,10 +105,10 @@ def cmd_install_browser(args) -> None:
 
 def main() -> None:
     common = argparse.ArgumentParser(add_help=False)
-    common.add_argument("--repo", default=".", help="checkout that holds e2e/qa.toml (default: current directory)")
-    common.add_argument("--config", help="path to qa.toml (default: <repo>/e2e/qa.toml)")
+    common.add_argument("--repo", default=".", help="checkout that holds tests/agent-qa/qa.toml (default: current directory)")
+    common.add_argument("--config", help="path to qa.toml (default: <repo>/tests/agent-qa/qa.toml)")
     common.add_argument("--code", help="checkout with the integration code under test, if not --repo "
-                                       "(CI uses this to test a fork's code with the base branch's e2e/)")
+                                       "(CI uses this to test a fork's code with the base branch's tests/agent-qa/)")
 
     parser = argparse.ArgumentParser(prog="ha-agent-qa", description=__doc__,
                                      formatter_class=argparse.RawDescriptionHelpFormatter)

@@ -95,7 +95,7 @@ def test_filter_diff_keeps_watched_paths():
     diff = ("diff --git a/README.md b/README.md\n+a\n"
             "diff --git a/custom_components/x/sensor.py b/custom_components/x/sensor.py\n+b\n"
             "diff --git a/custom_components/xy/a.py b/custom_components/xy/a.py\n+c\n"
-            "diff --git a/e2e/qa_plugin.py b/e2e/qa_plugin.py\n+d\n")
+            "diff --git a/tests/agent-qa/qa_plugin.py b/tests/agent-qa/qa_plugin.py\n+d\n")
     out = filter_diff(diff, ["custom_components/x", "README.md"])
     assert "+a" in out and "+b" in out and "+c" not in out and "+d" not in out
 

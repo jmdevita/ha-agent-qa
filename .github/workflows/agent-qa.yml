@@ -4,7 +4,7 @@
 # This repo must be PUBLIC for a public repo to call it; see "CI" in the README.
 #
 # What the caller's repo needs:
-#   * e2e/qa.toml (and plugin, fakes) on the base branch.
+#   * tests/agent-qa/qa.toml (and plugin, fakes) on the base branch.
 #   * A GitHub Environment (default name "agent-qa") with required reviewers. Every
 #     run stops at "Waiting for review" until one of them approves it; that approval
 #     is the only gate, so do not leave the environment without reviewers.
@@ -19,7 +19,7 @@
 # which GitHub's guidance warns against. It is acceptable only because of the
 # rules below and the approval gate; read "CI" in the README before changing either.
 #
-# Trust model: e2e/ (qa.toml, the plugin, the fakes) is always taken from the base
+# Trust model: tests/agent-qa/ (qa.toml, the plugin, the fakes) is always taken from the base
 # branch, so code from a PR never runs on the runner, where the model's key is.
 # Only the integration's code comes from the PR, and it runs inside the Home
 # Assistant container, whose network cannot reach anything but the declared hosts.
@@ -83,7 +83,7 @@ jobs:
           echo "head=$(jq -r .head.sha pr.json)" >> "$GITHUB_OUTPUT"
           { jq -r '"# " + .title'  pr.json; echo; jq -r '.body // ""' pr.json; } > brief.md
 
-      - name: Check out the base branch (trusted e2e/)
+      - name: Check out the base branch (trusted tests/agent-qa/)
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ steps.pr.outputs.base }}
@@ -173,7 +173,7 @@ jobs:
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: agent-qa-run-${{ inputs.pr_number }}
-          path: base/e2e/.qa/runs/
+          path: base/tests/agent-qa/.work/runs/
           include-hidden-files: true
           if-no-files-found: ignore
 

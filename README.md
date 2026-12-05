@@ -4,7 +4,7 @@ Shared end-to-end and AI agent QA core for Home Assistant custom integrations.
 
 It starts a real, throwaway Home Assistant with your integration and your fake upstream, lets a model test a change through a fixed set of tools (it cannot run shell commands or edit code), runs its own checks, and writes one advisory PR comment.
 
-Each integration repo adds a small `e2e/` folder: a `qa.toml`, a plugin, and its own fake upstream. Everything else lives here.
+Each integration repo adds a small `tests/agent-qa/` folder: a `qa.toml`, a plugin, and its own fake upstream. Everything else lives here.
 
 ## Quick start
 
@@ -17,7 +17,7 @@ uvx --from git+https://github.com/jmdevita/ha-agent-qa@v0.1.0 ha-agent-qa bootst
 
 export AGENT_BASE_URL=http://<host>:11434/v1 AGENT_MODEL=<model>
 uvx --from git+https://github.com/jmdevita/ha-agent-qa@v0.1.0 ha-agent-qa run --brief pr.md
-uvx --from git+https://github.com/jmdevita/ha-agent-qa@v0.1.0 ha-agent-qa comment e2e/.qa/runs/<timestamp> > comment.md
+uvx --from git+https://github.com/jmdevita/ha-agent-qa@v0.1.0 ha-agent-qa comment tests/agent-qa/.work/runs/<timestamp> > comment.md
 uvx --from git+https://github.com/jmdevita/ha-agent-qa@v0.1.0 ha-agent-qa down
 ```
 
@@ -29,19 +29,19 @@ Needs Docker and uv. Any OpenAI-compatible endpoint works; set `AGENT_API_KEY` i
 |---|---|
 | `up` | Creates the network, starts your compose services and Home Assistant, onboards HA and saves a token |
 | `bootstrap` | Sets HA's zone and units, adds the config entry, enables entities that are off by default, builds the test dashboard |
-| `run --brief FILE [--base main]` | The agent session, then the harness checks. Writes `e2e/.qa/runs/<timestamp>/`. `--diff FILE` supplies the diff instead of `git diff` |
+| `run --brief FILE [--base main]` | The agent session, then the harness checks. Writes `tests/agent-qa/.work/runs/<timestamp>/`. `--diff FILE` supplies the diff instead of `git diff` |
 | `comment RUN_DIR [--notes FILE]` | Prints the PR comment for a run. `--notes` puts a reviewer's findings first |
 | `leak-check PATH...` | Fails if a known secret or a token-shaped string is in the given files or folders |
 | `down` | Removes the stack. Runs are kept |
 
 All commands take `--repo DIR` (default: current directory), `--config FILE`, and `--code DIR` (see [CI](#ci)).
 
-`e2e/.qa/` holds the state file (with the test user's token), HA's config and the runs. It ignores itself in git.
+`tests/agent-qa/.work/` holds the state file (with the test user's token), HA's config and the runs. It ignores itself in git.
 
 ## What a repo adds
 
 ```text
-e2e/
+tests/agent-qa/
   qa.toml            config (below)
   qa_plugin.py       Plugin subclass: tools, checks, dashboard
   compose.fake.yml   your fake upstream, broker, simulator, ...
@@ -49,6 +49,8 @@ e2e/
 ```
 
 [`examples/parcel/`](examples/parcel/) is the full set for parcel-ha.
+
+The folder sits under `tests/` because that is where a custom integration's tests usually live. pytest does not collect anything from it: none of its files are named `test_*.py`, and the hyphen keeps it from being imported as a package. If the repo lints `tests/`, exclude `tests/agent-qa/` or the linter will report `ha_agent_qa` as an unresolved import.
 
 ### qa.toml
 
@@ -68,13 +70,13 @@ country = "AU"
 currency = "AUD"
 unit_system = "metric"
 container_tz = "auto"         # see "Host clock" below
-config_dir = "e2e/ha-config"  # optional seeds copied into /config (configuration.yaml, .storage/, ...)
+config_dir = "tests/agent-qa/ha-config"  # optional seeds copied into /config (configuration.yaml, .storage/, ...)
 
 [ha.env]                      # environment variables for the HA container
 PARCELAPP_API_BASE = "http://fake-parcel:8090"
 
 [services]
-compose = "e2e/compose.fake.yml"           # optional
+compose = "tests/agent-qa/compose.fake.yml"           # optional
 [services.urls]                            # host URLs your plugin uses, as ctx.url("fake")
 fake = "http://127.0.0.1:18090"
 
@@ -83,7 +85,7 @@ lockdown = true               # default
 allow = ["pypi.org", "files.pythonhosted.org"]   # host or host:port (default 443)
 
 [plugin]
-module = "e2e/qa_plugin.py"   # or a dotted module name
+module = "tests/agent-qa/qa_plugin.py"   # or a dotted module name
 class = "ParcelPlugin"        # only needed if the module has several
 
 [agent]
@@ -175,7 +177,7 @@ How a run starts: every PR that touches the integration, and every push to one, 
 
 The runner reaches the model over the public internet, so the key is the only thing protecting it. A self-hosted endpoint needs something in front of it that enforces the key (llama-swap has no key check by default: put a reverse proxy that checks the bearer token in front, or use its API-key setting if your version has one). Use a narrowly scoped key, and a spend or rate limit where the provider offers one. The key's value and the endpoint URL are removed from the transcript and the comment.
 
-For a PR from a fork, `e2e/` (qa.toml, the plugin, the fakes) is taken from the base branch (`--repo base`) and only the integration's code from the PR (`--code pr`). The PR's code runs inside the HA container, which cannot reach the model or anything else outside its allowlist; nothing from the PR runs on the runner, where the key is.
+For a PR from a fork, `tests/agent-qa/` (qa.toml, the plugin, the fakes) is taken from the base branch (`--repo base`) and only the integration's code from the PR (`--code pr`). The PR's code runs inside the HA container, which cannot reach the model or anything else outside its allowlist; nothing from the PR runs on the runner, where the key is.
 
 **This goes against GitHub's general advice, on purpose.** GitHub's guidance for `pull_request_target` is that PR code is only ever read, never executed, in a job that holds secrets. Here it is executed, but only inside the HA container, because the agent needs the model's key and a running copy of the PR's code at the same time. Three things keep that acceptable, and none of them should be removed alone:
 

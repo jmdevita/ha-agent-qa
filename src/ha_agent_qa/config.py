@@ -1,8 +1,8 @@
-"""Load a repo's ``e2e/qa.toml``.
+"""Load a repo's ``tests/agent-qa/qa.toml``.
 
 Two roots matter:
 
-* ``root``: the trusted checkout that holds ``e2e/`` (qa.toml, the plugin, the
+* ``root``: the trusted checkout that holds ``tests/agent-qa/`` (qa.toml, the plugin, the
   fake's compose file, HA config seeds).
 * ``code_root``: the checkout whose integration code is under test and whose
   git history ``read_change`` diffs. It defaults to ``root``. In CI for pull
@@ -72,7 +72,7 @@ class Config:
 
     @property
     def workdir(self) -> Path:
-        return self.root / "e2e" / ".qa"
+        return self.root / "tests" / "agent-qa" / ".work"
 
     @property
     def state_file(self) -> Path:
@@ -107,7 +107,7 @@ def _defaults(value: str) -> str:
 
 def load(root: Path | str = ".", config: Path | str | None = None, code_root: Path | str | None = None) -> Config:
     root = Path(root).resolve()
-    path = Path(config).resolve() if config else root / "e2e" / "qa.toml"
+    path = Path(config).resolve() if config else root / "tests" / "agent-qa" / "qa.toml"
     if not path.exists():
         raise ConfigError(f"{path} not found. Run from the integration's repo, or pass --repo / --config.")
     data = tomllib.loads(path.read_text())

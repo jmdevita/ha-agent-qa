@@ -7,7 +7,7 @@ Environment:
     AGENT_API_KEY    optional bearer key
     AGENT_VISION=1   send view_card screenshots to the model (vision models only)
 
-Output, in e2e/.qa/runs/<timestamp>/: report.md, transcript.jsonl, checks.json,
+Output, in tests/agent-qa/.work/runs/<timestamp>/: report.md, transcript.jsonl, checks.json,
 meta.json and the screenshots.
 """
 
