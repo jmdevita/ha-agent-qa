@@ -369,3 +369,38 @@ def test_local_commit_marks_uncommitted_integration_changes(tmp_path):
     assert local_commit(cfg) == clean
     (code / "a.py").write_text("2")
     assert local_commit(cfg) == f"{clean} + uncommitted"
+
+
+def test_read_log_filters_entries(monkeypatch):
+    import asyncio
+    from types import SimpleNamespace
+
+    from ha_agent_qa import stack
+    from ha_agent_qa.safety import Scrubber
+    from ha_agent_qa.session import CoreTools
+
+    log = "\n".join([
+        "2026-12-05 10:00:00.000 DEBUG (MainThread) [custom_components.parcelapp.coordinator] fetched 3",
+        "2026-12-05 10:00:01.000 ERROR (MainThread) [custom_components.parcelapp] failed with token sekrit-value",
+        "Traceback (most recent call last):",
+        '  File "x.py", line 1',
+        "2026-12-05 10:00:02.000 WARNING (MainThread) [homeassistant.core] something else",
+        "\x1b[32m2026-12-05 10:00:03.000 INFO (MainThread) [custom_components.parcelapp] coloured\x1b[0m",
+    ])
+    monkeypatch.setattr(stack, "ha_logs", lambda cfg, since=None: log)
+    ctx = SimpleNamespace(cfg=SimpleNamespace(domain="parcelapp"), started=0, scrubber=Scrubber(["sekrit-value"]))
+    read = lambda **kw: asyncio.run(CoreTools().read_log(ctx, **kw))
+
+    everything = read()
+    assert everything["entries"] == 3 and "homeassistant.core" not in everything["log"]
+    assert "Traceback" in everything["log"] and "sekrit-value" not in everything["log"]  # traceback kept, secret gone
+    assert read(level="warning")["entries"] == 1
+    assert read(integration_only=False, level="warning")["entries"] == 2
+    assert read(contains="COLOURED")["entries"] == 1
+    assert read(max_entries=1)["log"].endswith("coloured")  # the newest
+    assert read(contains="nothing")["log"] == "(no matching entries)"
+
+
+def test_comment_footer_says_artifacts_need_a_login(tmp_path):
+    out = _run(tmp_path, [], _ledger_report([{"behaviour": "A", "result": "PASS"}]))
+    assert "(signed-in GitHub users only)" in out

@@ -154,7 +154,8 @@ def build(run: Path, cfg: Config, plugin: Plugin, scrubber: Scrubber, notes: str
     if run_url:
         where += f" · [workflow run]({run_url})"
     out.append("<sub>Written by a model driving a throwaway Home Assistant; check anything failed or not tested "
-               f"before acting on it. Screenshots and the full transcript: {where}.</sub>")
+               f"before acting on it. Screenshots and the full transcript: {where} (signed-in GitHub users "
+               "only).</sub>")
     text = scrubber.public("\n".join(out))
     if len(text) > MAX_CHARS:
         text = text[:MAX_CHARS] + "\n\n…(truncated)\n</details>"

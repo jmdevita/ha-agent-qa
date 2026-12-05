@@ -11,17 +11,17 @@ Each integration repo adds a small `tests/agent-qa/` folder: a `qa.toml`, a plug
 In the integration's repo:
 
 ```bash
-uvx --from git+https://github.com/jmdevita/ha-agent-qa@v0.1.1 ha-agent-qa install-browser   # once
-uvx --from git+https://github.com/jmdevita/ha-agent-qa@v0.1.1 ha-agent-qa up
-uvx --from git+https://github.com/jmdevita/ha-agent-qa@v0.1.1 ha-agent-qa bootstrap
+uvx --from git+https://github.com/jmdevita/ha-agent-qa@v0.1.2 ha-agent-qa install-browser   # once
+uvx --from git+https://github.com/jmdevita/ha-agent-qa@v0.1.2 ha-agent-qa up
+uvx --from git+https://github.com/jmdevita/ha-agent-qa@v0.1.2 ha-agent-qa bootstrap
 
 export AGENT_BASE_URL=http://<host>:11434/v1 AGENT_MODEL=<model>
-uvx --from git+https://github.com/jmdevita/ha-agent-qa@v0.1.1 ha-agent-qa run --brief pr.md
-uvx --from git+https://github.com/jmdevita/ha-agent-qa@v0.1.1 ha-agent-qa comment tests/agent-qa/.work/runs/<timestamp> > comment.md
-uvx --from git+https://github.com/jmdevita/ha-agent-qa@v0.1.1 ha-agent-qa down
+uvx --from git+https://github.com/jmdevita/ha-agent-qa@v0.1.2 ha-agent-qa run --brief pr.md
+uvx --from git+https://github.com/jmdevita/ha-agent-qa@v0.1.2 ha-agent-qa comment tests/agent-qa/.work/runs/<timestamp> > comment.md
+uvx --from git+https://github.com/jmdevita/ha-agent-qa@v0.1.2 ha-agent-qa down
 ```
 
-`uv tool install git+https://github.com/jmdevita/ha-agent-qa@v0.1.1` gives you a plain `ha-agent-qa` command instead.
+`uv tool install git+https://github.com/jmdevita/ha-agent-qa@v0.1.2` gives you a plain `ha-agent-qa` command instead.
 
 Needs Docker and uv. Any OpenAI-compatible endpoint works; set `AGENT_API_KEY` if it wants a key and `AGENT_VISION=1` to send screenshots to a vision model.
 
@@ -140,7 +140,9 @@ class ParcelPlugin(Plugin):
 
 ### Generic tools
 
-`read_change`, `plan`, `set_profile`, `set_timezone`, `get_sensors`, `view_card`, `refresh_and_settle`, `capture_events`, `restart_ha`, `reload_entry`, `record_result`, `finish`.
+`read_change`, `plan`, `set_profile`, `set_timezone`, `get_sensors`, `view_card`, `refresh_and_settle`, `capture_events`, `set_log_level`, `read_log`, `restart_ha`, `reload_entry`, `record_result`, `finish`.
+
+`set_profile` checks the browser page afterwards and fails if the page does not use what was saved. It refuses a language the frontend has no translation for (such as `en-AU`), because the page would silently fall back to `en`. `view_card` says when a screenshot is identical to an earlier one, so a setting that never reached the page is not mistaken for a pass. `read_log` returns the integration's log entries from the run with secrets removed; `set_log_level` turns on its debug or info logging first.
 
 ### Harness checks
 

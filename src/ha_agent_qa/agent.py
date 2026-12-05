@@ -56,7 +56,9 @@ planned to expect. FAIL if it differs, with the exact data that reproduces it. U
 if you cannot decide, with the values that disagree.{evidence_step} A behaviour that works but \
 looks wrong in some small way is PASS, and goes in finish's findings.
 3. When dates, times or numbers are involved, try at least three locale/format \
-combinations, for example en-AU DMY 24h, en-US MDY 12h, and YMD.
+combinations, for example en-GB DMY 24h, en MDY 12h, and YMD. set_profile reports the \
+locale the page really uses; if view_card says a screenshot is identical to an earlier one, \
+your change did not reach the page, so do not count it as a pass.
 4. Note anything wrong even if it is not related to the change: blank or raw values, \
 placeholders, console errors, entities and the card disagreeing.
 5. Call finish with a summary of at most four sentences, findings for anything else \
