@@ -12,6 +12,9 @@ The comment follows one template for every integration, in this order:
 7. Failed, open, as a table with reproduction data;
 8. other findings, collapsed.
 
+Under Failed and Could not test, a result with a screenshot also quotes the
+card's text from that moment, so it reads without opening the picture.
+
 Empty sections are left out. A screenshot named by a result is a link when the
 caller says where it was uploaded. The comment starts with a marker line so a
 later run edits the same comment. Every part goes through the public scrubber.
@@ -35,6 +38,7 @@ from .safety import Scrubber
 
 MAX_CHARS = 60_000  # GitHub's comment limit is 65,536
 MAX_SUMMARY = 1200  # characters of the model's summary shown at the top
+MAX_QUOTE = 1500  # characters of card text quoted under one failed or unsure result
 ICON = {"pass": "✅", "fail": "❌", "error": "⚠️"}
 
 
@@ -64,11 +68,29 @@ def _checks_section(checks: list[dict], failed: list[dict]) -> list[str]:
     return _details(f"<b>Harness checks</b> {len(checks) - len(failed)}/{len(checks)}", rows, open_=bool(failed))
 
 
+def _card_quotes(rows: list[dict], shots: dict[str, dict], links: dict) -> list[str]:
+    """Under a table, the card's text at the time of each row's screenshot, so a
+    failed or unsure result can be read without opening the picture. Numbered
+    as in the table."""
+    out = []
+    for i, row in enumerate(rows, 1):
+        name = row.get("evidence") or ""
+        text = "\n\n".join(str(c) for c in (shots.get(name) or {}).get("cards") or []).strip()
+        if not text:
+            continue
+        if len(text) > MAX_QUOTE:
+            text = text[:MAX_QUOTE].rsplit("\n", 1)[0] + "\n…"
+        out += [f"**#{i}**, what the card showed ({reports.shot(name, links)}):", "",
+                "```text", text.replace("```", "'''"), "```", ""]
+    return out
+
+
 def _template(data: dict, checks: list[dict], failed: list[dict], errors: int, notes: str | None,
-              links: dict) -> list[str]:
+              links: dict, shots: dict[str, dict]) -> list[str]:
     """The comment's body for a report given in parts: summary, verdict,
     harness checks, then passed, could not test and failed, each as a table.
-    Failed is open; the rest is collapsed; empty sections are left out."""
+    Failed is open; the rest is collapsed; empty sections are left out. Failed
+    and unsure rows with a screenshot also quote the card's text."""
     summary = " ".join(data["summary"].split())
     if len(summary) > MAX_SUMMARY:
         summary = summary[:MAX_SUMMARY].rsplit(" ", 1)[0] + " …"
@@ -84,9 +106,11 @@ def _template(data: dict, checks: list[dict], failed: list[dict], errors: int, n
     if passed:
         out += _details(f"<b>✅ Passed ({len(passed)})</b>", reports.results_table(passed, links))
     if skipped:
-        out += _details(f"<b>❓ Could not test ({len(skipped)})</b>", reports.untested_table(skipped, links))
+        out += _details(f"<b>❓ Could not test ({len(skipped)})</b>",
+                        reports.untested_table(skipped, links) + _card_quotes(skipped, shots, links))
     if fails:
-        out += _details(f"<b>❌ Failed ({len(fails)})</b>", reports.results_table(fails, links, repro=True), open_=True)
+        out += _details(f"<b>❌ Failed ({len(fails)})</b>",
+                        reports.results_table(fails, links, repro=True) + _card_quotes(fails, shots, links), open_=True)
     if data["findings"]:
         out += _details(f"<b>🔎 Other findings ({len(data['findings'])})</b>", reports.finding_lines(data["findings"]))
     return out
@@ -116,8 +140,9 @@ def build(run: Path, cfg: Config, plugin: Plugin, scrubber: Scrubber, notes: str
     out.append("<sub>" + " · ".join(facts) + "</sub>")
     out.append("")
     if data:
-        reports.check_evidence(data, reports.screenshots(run, records))
-        out += _template(data, checks, failed, errors, notes, {**(screenshot_urls or {}), None: artifact_url})
+        shots = reports.screenshots(run, records)
+        reports.check_evidence(data, shots)
+        out += _template(data, checks, failed, errors, notes, {**(screenshot_urls or {}), None: artifact_url}, shots)
     else:  # nothing was recorded; report.md says why
         report = (run / "report.md").read_text() if (run / "report.md").exists() else ""
         reason = next((line for line in report.splitlines() if line and not line.startswith("#")), "No report.")

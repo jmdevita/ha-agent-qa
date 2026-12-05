@@ -224,7 +224,7 @@ def test_comment_template(tmp_path):
     assert order == sorted(order)
     assert "| 1 | B | 5 Dec | May 12 | `{\"d\": 1}` |" in out            # failed: a table row with repro
     assert "| 1 | D | o |" in out and "| 2 | restart | not claimed by the change |" in out  # unsure, then not reached
-    assert "What the card showed" not in out
+    assert "what the card showed" not in out  # no screenshots in this run
 
     failing = _run(tmp_path, [{**check, "status": "fail", "detail": "boom"}], _report())
     assert "<details open><summary><b>Harness checks</b> 0/1" in failing
@@ -290,9 +290,24 @@ def test_evidence_must_be_a_screenshot_of_the_run(tmp_path):
     assert [r["evidence"] for r in data["results"]] == ["02-rules.png", "02-rules.png", "", "", ""]
 
     out = _run(tmp_path, [], data)
-    assert out.count("`02-rules.png`") == 2 and "[`02-rules.png`]" not in out  # nowhere to link to: plain text
+    assert "| `02-rules.png` |" in out and "[`02-rules.png`]" not in out  # nowhere to link to: plain text
     assert "invented" not in out and "03-gone" not in out
     assert "| Observed | Screenshot |" not in out  # no passed result has one
+    # Failed and unsure rows with a screenshot quote the card's text, numbered as in their table.
+    quote = "what the card showed (`02-rules.png`):\n\n```text\nParcels\nMay 12, 23:30\n```"
+    failed, unsure = out.index("❌ Failed"), out.index("❓ Could not test")
+    assert out.index(f"**#1**, {quote}", failed) > failed
+    assert unsure < out.index(f"**#1**, {quote}", unsure) < failed
+    assert out.count("what the card showed") == 2  # not under the failed row whose screenshot is missing
+
+
+def test_card_quote_is_capped():
+    from ha_agent_qa.comment import MAX_QUOTE, _card_quotes
+
+    lines = "\n".join(f"row {i}" for i in range(2000))
+    out = _card_quotes([{"evidence": "a.png"}, {"evidence": ""}], {"a.png": {"cards": [lines]}}, {})
+    text = "\n".join(out)
+    assert len(text) < MAX_QUOTE + 200 and text.count("**#") == 1 and "…\n```" in text
 
 
 def test_screenshot_links(tmp_path):
