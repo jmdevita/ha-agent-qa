@@ -11,17 +11,17 @@ Each integration repo adds a small `tests/agent-qa/` folder: a `qa.toml`, a plug
 In the integration's repo:
 
 ```bash
-uvx --from git+https://github.com/jmdevita/ha-agent-qa@v0.1.5 ha-agent-qa install-browser   # once
-uvx --from git+https://github.com/jmdevita/ha-agent-qa@v0.1.5 ha-agent-qa up
-uvx --from git+https://github.com/jmdevita/ha-agent-qa@v0.1.5 ha-agent-qa bootstrap
+uvx --from git+https://github.com/jmdevita/ha-agent-qa@v0.1.6 ha-agent-qa install-browser   # once
+uvx --from git+https://github.com/jmdevita/ha-agent-qa@v0.1.6 ha-agent-qa up
+uvx --from git+https://github.com/jmdevita/ha-agent-qa@v0.1.6 ha-agent-qa bootstrap
 
 export AGENT_BASE_URL=http://<host>:11434/v1 AGENT_MODEL=<model>
-uvx --from git+https://github.com/jmdevita/ha-agent-qa@v0.1.5 ha-agent-qa run --brief pr.md
-uvx --from git+https://github.com/jmdevita/ha-agent-qa@v0.1.5 ha-agent-qa comment tests/agent-qa/.work/runs/<timestamp> > comment.md
-uvx --from git+https://github.com/jmdevita/ha-agent-qa@v0.1.5 ha-agent-qa down
+uvx --from git+https://github.com/jmdevita/ha-agent-qa@v0.1.6 ha-agent-qa run --brief pr.md
+uvx --from git+https://github.com/jmdevita/ha-agent-qa@v0.1.6 ha-agent-qa comment tests/agent-qa/.work/runs/<timestamp> > comment.md
+uvx --from git+https://github.com/jmdevita/ha-agent-qa@v0.1.6 ha-agent-qa down
 ```
 
-`uv tool install git+https://github.com/jmdevita/ha-agent-qa@v0.1.5` gives you a plain `ha-agent-qa` command instead.
+`uv tool install git+https://github.com/jmdevita/ha-agent-qa@v0.1.6` gives you a plain `ha-agent-qa` command instead.
 
 Needs Docker and uv. Any OpenAI-compatible endpoint works; set `AGENT_API_KEY` if it wants a key and `AGENT_VISION=1` to send screenshots to a vision model. Thinking settings are the server's defaults unless you set `[agent.request]` in qa.toml or `AGENT_REQUEST` (a JSON object, e.g. `{"reasoning_effort": "high"}`); the model's reasoning, where the server returns it, and token usage are kept in `transcript.jsonl`.
 
@@ -146,9 +146,9 @@ class ParcelPlugin(Plugin):
 
 ### Generic tools
 
-`read_change`, `plan`, `set_profile`, `set_timezone`, `get_sensors`, `view_card`, `refresh_and_settle`, `capture_events`, `set_log_level`, `read_log`, `call_service`, `add_automation`, `restart_ha`, `reload_entry`, `record_result`, `finish`.
+`read_change`, `plan`, `set_profile`, `set_timezone`, `get_sensors`, `view_card`, `refresh_and_settle`, `capture_events`, `set_log_level`, `read_log`, `call_service`, `get_devices`, `add_automation`, `restart_ha`, `reload_entry`, `record_result`, `finish`.
 
-`set_profile` checks the browser page afterwards and fails if the page does not use what was saved. It refuses a language the frontend has no translation for (such as `en-AU`), because the page would silently fall back to `en`. `view_card` says when a screenshot is identical to an earlier one, so a setting that never reached the page is not mistaken for a pass. `read_log` returns the integration's log entries from the run with secrets removed; `set_log_level` turns on its debug or info logging first. `call_service` calls any service (the integration's own included); `add_automation` creates and loads an automation, for example on one of the integration's device triggers. The generated `configuration.yaml` includes `automations.yaml`, `scripts.yaml` and `scenes.yaml` as a fresh install does. `view_card` reads text through nested shadow roots, so built-in cards (markdown, entities, tiles) read as they look.
+`set_profile` checks the browser page afterwards and fails if the page does not use what was saved. It refuses a language the frontend has no translation for (such as `en-AU`), because the page would silently fall back to `en`. `view_card` says when a screenshot is identical to an earlier one, so a setting that never reached the page is not mistaken for a pass. `read_log` returns the integration's log entries from the run with secrets removed; `set_log_level` turns on its debug or info logging first. `call_service` calls any service (the integration's own included) over the websocket, as the frontend does, so a refused call comes back with Home Assistant's reason (the key that failed validation, or the integration's own error) and, when the data was invalid, the service's fields; `get_devices` lists the integration's device ids for services that take one; `add_automation` creates and loads an automation, for example on one of the integration's device triggers. The generated `configuration.yaml` includes `automations.yaml`, `scripts.yaml` and `scenes.yaml` as a fresh install does. `view_card` reads text through nested shadow roots, so built-in cards (markdown, entities, tiles) read as they look.
 
 ### Harness checks
 

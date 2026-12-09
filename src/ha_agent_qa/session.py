@@ -16,7 +16,7 @@ import aiohttp
 
 from . import safety, stack
 from .config import Config
-from .ha import HA
+from .ha import HA, CommandError
 from .plugin import Plugin, check, tool
 from . import report as reports
 from .report import FINISH_PARAMETERS, PLAN_PARAMETERS
@@ -243,6 +243,20 @@ class Session:
         return f"{self.state['ha_url']}/{self.cfg.dashboard_path}/{view}"
 
 
+def service_fields(description: dict) -> str:
+    """One line naming a service's fields as Home Assistant describes them
+    (from the integration's services.yaml), required ones marked."""
+    fields = dict((description or {}).get("fields") or {})
+    for name, field in list(fields.items()):  # a collapsed section holds fields of its own
+        if isinstance(field, dict) and isinstance(field.get("fields"), dict):
+            del fields[name]
+            fields.update(field["fields"])
+    if not fields:
+        return "none are described, so read the service's schema in the change"
+    names = [f"{name} (required)" if isinstance(f, dict) and f.get("required") else name for name, f in fields.items()]
+    return ", ".join(sorted(names, key=lambda n: (not n.endswith("(required)"), n)))
+
+
 class CoreTools:
     """The generic tools. Methods take ``ctx`` like plugin tools do."""
 
@@ -407,23 +421,42 @@ class CoreTools:
     @tool
     async def call_service(self, ctx: Session, domain: str, service: str, data: dict | None = None,
                            return_response: bool = False):
-        """Call a Home Assistant service, e.g. one the integration registers, or homeassistant.update_entity. Returns the states it changed, or its response data when return_response is true.
+        """Call a Home Assistant service, e.g. one the integration registers, or homeassistant.update_entity. Returns its response data when return_response is true. If Home Assistant refuses the call, the error gives its reason and, for invalid data, the service's fields: correct the data from that instead of trying variations.
 
         Args:
             domain: the service's domain, e.g. the integration's domain
             service: the service name
-            data: the service data, including entity_id or device_id targets
+            data: the service data, including entity_id or device_id targets (get_devices lists the integration's device ids)
             return_response: for services that return data; they must be called this way
         """
-        # HA answers an unknown service with a bare "400: Bad Request", so say what exists instead.
         services = {d["domain"]: d["services"] for d in await ctx.ha.rest("GET", "/api/services")}
         if domain not in services:
             raise ValueError(f"no service domain {domain!r}. Domains: {', '.join(sorted(services))}")
         if service not in services[domain]:
             raise ValueError(f"no service {domain}.{service}. Services in {domain}: "
                              f"{', '.join(sorted(services[domain]))}")
-        query = "?return_response" if return_response else ""
-        return await ctx.ha.rest("POST", f"/api/services/{domain}/{service}{query}", data or {})
+        # Over the websocket, as the frontend calls it: a refusal comes back with HA's reason
+        # (the key that failed validation, the integration's own error). REST only says "400".
+        try:
+            result = await ctx.ha.ws("call_service", domain=domain, service=service, service_data=data or {},
+                                     return_response=return_response)
+        except CommandError as err:
+            # The fields help when the data was wrong, not when the service itself failed.
+            fields = (f". Fields of {domain}.{service}: {service_fields(services[domain][service])}"
+                      if err.code == "invalid_format" else "")
+            raise RuntimeError(f"{domain}.{service} was refused ({err.code}): {err.reason}{fields}") from err
+        return {"called": f"{domain}.{service}", **({"response": (result or {}).get("response")}
+                                                   if return_response else {})}
+
+    @tool
+    async def get_devices(self, ctx: Session):
+        """The integration's devices: device_id, name, model and config entry. Use the device_id where a service asks for one."""
+        entries = await ctx.ha.rest("GET", f"/api/config/config_entries/entry?domain={ctx.cfg.domain}")
+        ids = {e["entry_id"] for e in entries}
+        return [{"device_id": d["id"], "name": d.get("name_by_user") or d.get("name"), "model": d.get("model"),
+                 "config_entry": next(e for e in d.get("config_entries") or [] if e in ids)}
+                for d in await ctx.ha.ws("config/device_registry/list")
+                if ids & set(d.get("config_entries") or [])]
 
     @tool
     async def add_automation(self, ctx: Session, automation: dict):

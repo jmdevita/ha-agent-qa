@@ -67,7 +67,10 @@ combinations, for example en-GB DMY 24h, en MDY 12h, and YMD. set_profile report
 locale the page really uses; if view_card says a screenshot is identical to an earlier one, \
 your change did not reach the page, so do not count it as a pass.
 4. Note anything wrong even if it is not related to the change: blank or raw values, \
-placeholders, console errors, entities and the card disagreeing.
+placeholders, console errors, entities and the card disagreeing. A tool call that was \
+refused is not by itself a finding about the integration: read the reason it gives and \
+correct your call. If you still cannot find input it accepts, say so under not tested, \
+with what you tried, and do not report the service as broken.
 5. Call finish with a summary of at most four sentences, findings for anything else \
 that is wrong, and what you could not test with the reason. The results are the ones you recorded. Do \
 not record something as passed unless you observed it."""

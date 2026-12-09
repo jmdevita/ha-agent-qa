@@ -10,6 +10,17 @@ from collections import deque
 import aiohttp
 
 
+class CommandError(RuntimeError):
+    """Home Assistant refused a websocket command. ``code`` and ``reason`` are
+    HA's own, e.g. ``invalid_format`` and the key that failed validation."""
+
+    def __init__(self, msg_type: str, error: dict | None):
+        error = error if isinstance(error, dict) else {}
+        self.code = str(error.get("code") or "error")
+        self.reason = str(error.get("message") or "no reason given")
+        super().__init__(f"{msg_type} failed ({self.code}): {self.reason}")
+
+
 class HA:
     def __init__(self, session: aiohttp.ClientSession, url: str, token: str):
         self.session = session
@@ -62,7 +73,7 @@ class HA:
             reply = await self._ws.receive_json()
             if reply.get("id") == self._id and reply.get("type") == "result":
                 if not reply.get("success"):
-                    raise RuntimeError(f"{msg_type} failed: {reply.get('error')}")
+                    raise CommandError(msg_type, reply.get("error"))
                 return reply.get("result")
 
     async def _close_ws(self):
