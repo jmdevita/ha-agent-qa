@@ -430,30 +430,125 @@ def test_plugin_dashboard_passes_entities_only_when_accepted():
     assert plugin_dashboard(Plugin(None), ents) is None
 
 
-def test_call_service_names_what_exists():
-    import asyncio
-    from types import SimpleNamespace
+def _service_ctx(ws):
+    async def rest(method, path, body=None):
+        if path == "/api/services":
+            return [{"domain": "etsyapp", "services": {"fire_test_event": {}, "refresh": {}}},
+                    {"domain": "parcelapp", "services": {"add_parcel": {"fields": {
+                        "tracking_number": {"required": True}, "device_id": {"required": True},
+                        "courier": {}, "more": {"collapsed": True, "fields": {"postcode": {}}}}}}},
+                    {"domain": "homeassistant", "services": {"update_entity": {}}}]
+        if path.startswith("/api/config/config_entries/entry"):
+            return [{"entry_id": "e1"}]
+        raise AssertionError(f"unexpected REST call {method} {path}")
 
+    return SimpleNamespace(ha=SimpleNamespace(rest=rest, ws=ws), cfg=SimpleNamespace(domain="parcelapp"))
+
+
+def test_call_service_names_what_exists():
     import pytest
 
     from ha_agent_qa.session import CoreTools
 
     calls = []
 
-    async def rest(method, path, body=None):
-        calls.append((method, path))
-        if path == "/api/services":
-            return [{"domain": "etsyapp", "services": {"fire_test_event": {}, "refresh": {}}},
-                    {"domain": "homeassistant", "services": {"update_entity": {}}}]
-        return []
+    async def ws(msg_type, **payload):
+        calls.append((msg_type, payload))
+        return {"context": {"id": "c1"}, "response": {"matches": []}}
 
-    ctx = SimpleNamespace(ha=SimpleNamespace(rest=rest))
-    call = lambda d, s: asyncio.run(CoreTools().call_service(ctx, d, s))
-    with pytest.raises(ValueError, match=r"no service device_registry.update_device|no service domain 'device_registry'"):
+    ctx = _service_ctx(ws)
+    call = lambda d, s, **kw: asyncio.run(CoreTools().call_service(ctx, d, s, **kw))
+    with pytest.raises(ValueError, match=r"no service domain 'device_registry'"):
         call("device_registry", "update_device")
     with pytest.raises(ValueError, match=r"Services in etsyapp: fire_test_event, refresh"):
         call("etsyapp", "nope")
-    assert call("etsyapp", "refresh") == [] and calls[-1] == ("POST", "/api/services/etsyapp/refresh")
+    assert not calls  # neither reached Home Assistant
+    assert call("etsyapp", "refresh") == {"called": "etsyapp.refresh"}
+    assert calls[-1] == ("call_service", {"domain": "etsyapp", "service": "refresh", "service_data": {},
+                                          "return_response": False})
+    assert call("etsyapp", "refresh", data={"a": 1}, return_response=True) == {
+        "called": "etsyapp.refresh", "response": {"matches": []}}
+    assert calls[-1][1]["service_data"] == {"a": 1} and calls[-1][1]["return_response"] is True
+
+
+def test_refused_service_call_says_why_and_names_the_fields():
+    """PR 115's run: add_parcel without device_id came back as a bare "400: Bad Request"."""
+    import pytest
+
+    from ha_agent_qa.ha import CommandError
+    from ha_agent_qa.session import CoreTools, service_fields
+
+    async def ws(msg_type, **payload):
+        raise CommandError(msg_type, {"code": "invalid_format",
+                                      "message": "required key not provided @ data['device_id']"})
+
+    ctx = _service_ctx(ws)
+    with pytest.raises(RuntimeError) as err:
+        asyncio.run(CoreTools().call_service(ctx, "parcelapp", "add_parcel", {"carrier": "ups"}))
+    text = str(err.value)
+    assert "parcelapp.add_parcel was refused (invalid_format): required key not provided @ data['device_id']" in text
+    # required fields first, and the collapsed section's field is listed, not the section
+    assert text.endswith("Fields of parcelapp.add_parcel: device_id (required), tracking_number (required), "
+                         "courier, postcode")
+    assert "none are described" in service_fields({})
+
+    async def failing(msg_type, **payload):  # the service ran and failed: its own error, no field list
+        raise CommandError(msg_type, {"code": "home_assistant_error", "message": "The API returned an error"})
+
+    with pytest.raises(RuntimeError) as err:
+        asyncio.run(CoreTools().call_service(_service_ctx(failing), "parcelapp", "add_parcel", {}))
+    assert str(err.value) == "parcelapp.add_parcel was refused (home_assistant_error): The API returned an error"
+    assert str(CommandError("x", None)) == "x failed (error): no reason given"
+
+
+def test_get_devices_lists_only_the_integrations_devices():
+    from ha_agent_qa.session import CoreTools
+
+    async def ws(msg_type, **payload):
+        assert msg_type == "config/device_registry/list"
+        return [{"id": "d1", "name": "Parcel", "name_by_user": None, "model": "Account", "config_entries": ["e1"]},
+                {"id": "d2", "name": "Sun", "config_entries": ["other"]}]
+
+    assert asyncio.run(CoreTools().get_devices(_service_ctx(ws))) == [
+        {"device_id": "d1", "name": "Parcel", "model": "Account", "config_entry": "e1"}]
+
+
+def test_not_tested_notes_that_repeat_unsure_results_are_dropped():
+    """PR 115's run listed 14 untested behaviours: 10 UNSURE results, then 4 notes saying the same."""
+    from ha_agent_qa.report import add_planned, from_ledger, record, untested
+
+    unsure = [
+        "New websocket command parcelapp/carriers returns the cached carrier list sorted by name, without "
+        "internal codes pholder/none, and makes no API call",
+        "Card option show_add: true shows the add field",
+        "Card option carrier: manual skips detection and always lets the carrier be picked by hand",
+        "Carrier detection after typing pause: confident match is filled in",
+        "Ambiguous tracking number: several carriers fit, card offers them as choices",
+        "Carrier search: 'change' or no match opens searchable carrier list, works with arrow keys, Enter, Esc",
+        "Optional name falls back to tracking number; postcode behind '+ postcode' link",
+        "Result message: green 'Added …' slides in and fades after 6 seconds; errors stay until typing again",
+        "Backing out: × button or Esc clears the form",
+        "add_parcel still creates its 'Parcel Added Successfully' persistent notification (known duplicate)",
+    ]
+    repeats = [
+        "Websocket command parcelapp/carriers (sorted list, pholder/none excluded, no API call)",
+        "show_add: true shows the add field; carrier: manual skips detection",
+        "Carrier detection while typing, ambiguous-number choices, carrier search with keyboard, name/postcode "
+        "fields, Added/error messages, × and Esc clearing",
+        "add_parcel persistent notification 'Parcel Added Successfully'",
+    ]
+    new = ["The card on a phone-sized screen", "delete_parcel removes the parcel from the sensor"]
+    ledger = []
+    add_planned(ledger, [{"behaviour": b, "expected": "x"} for b in ["README documents the options", *unsure]])
+    record(ledger, "B1", "PASS", "seen")
+    for i in range(len(unsure)):
+        record(ledger, f"B{i + 2}", "UNSURE", "no tool for it")
+    notes = [{"behaviour": b, "reason": "no tool"} for b in [*repeats, *new, "Same thing as b3, again"]]
+    data = from_ledger(ledger, "s", [], notes)
+    assert [n["behaviour"] for n in data["not_tested"]] == new
+    assert len(untested(data)) == 12
+    # with nothing UNSURE, every note is kept
+    assert len(from_ledger(ledger[:1], "s", [], notes)["not_tested"]) == len(notes)
 
 
 def test_expected_errors_window(monkeypatch):

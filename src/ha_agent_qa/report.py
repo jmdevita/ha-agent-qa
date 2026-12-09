@@ -71,7 +71,8 @@ FINISH_PARAMETERS = {
         },
         "not_tested": {
             "type": "array",
-            "description": "Behaviours of the change that could not be tested.",
+            "description": "Behaviours of the change that you did not plan or record and could not test. "
+                           "Leave out anything you recorded as UNSURE: it is already listed with your reason.",
             "items": {
                 "type": "object",
                 "properties": {"behaviour": _TEXT, "reason": {**_TEXT, "description": "Why it could not be tested"}},
@@ -137,10 +138,44 @@ def from_ledger(ledger: list[dict], summary=None, findings=None, not_tested=None
         item = item if isinstance(item, dict) else {"behaviour": item}
         if _text(item.get("behaviour")):
             skipped.append({"behaviour": _text(item["behaviour"]), "reason": _text(item.get("reason"))})
+    skipped = [n for n in skipped if not _restates(n, [e for e in results if e["result"] == "UNSURE"])]
     said = json.dumps(skipped)  # a planned behaviour the model already explained is not listed twice
     skipped += [{"behaviour": e["behaviour"], "reason": "Planned, but no result was recorded"}
                 for e in ledger if not e["result"] and not re.search(rf"\b{re.escape(e['id'])}\b", said)]
     return {"summary": _text(summary), "results": results, "findings": notes, "not_tested": skipped}
+
+
+_STOP = {"the", "and", "for", "with", "that", "this", "are", "was", "not", "but", "its", "from", "into", "can",
+         "could", "all", "any", "also", "when", "while", "then", "than", "part"}
+_COVERED = 0.75  # share of a note's words found in the UNSURE behaviours for it to count as a repeat
+
+
+def _words(text: str) -> set[str]:
+    """The words of a behaviour that carry its subject, roughly stemmed so
+    that "clears" and "clearing", "message" and "messages" compare equal."""
+    out = set()
+    for word in re.findall(r"[a-z0-9_]+", text.lower()):
+        for suffix in ("ing", "ed", "es", "s"):
+            if word.endswith(suffix) and len(word) - len(suffix) >= 3:
+                word = word[: -len(suffix)]
+                break
+        if len(word) >= 3 and word not in _STOP:
+            out.add(word)
+    return out
+
+
+def _restates(note: dict, unsure: list[dict]) -> bool:
+    """Whether a not_tested note only repeats behaviours already recorded as
+    UNSURE, which the report lists as untested with the reason given then.
+    It does when it names one by id, or when its words are those of the
+    UNSURE behaviours: one note often sums up several of them."""
+    if not unsure:
+        return False
+    if any(re.search(rf"\b{re.escape(e['id'])}\b", note["behaviour"], re.I) for e in unsure):
+        return True
+    words = _words(note["behaviour"])
+    known = set().union(*(_words(e["behaviour"]) for e in unsure))
+    return bool(words) and len(words & known) / len(words) >= _COVERED
 
 
 def _text(value) -> str:
