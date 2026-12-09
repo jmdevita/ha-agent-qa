@@ -195,11 +195,11 @@ def load_transcript(run: Path) -> list[dict]:
 
 def screenshots(run: Path, records: list[dict]) -> dict[str, dict]:
     """The screenshots that exist in the run, by file name, each with the step
-    of the view_card call that took it and the card text it returned."""
+    of the tool call that took it and, for view_card, the card text it returned."""
     found = {}
     for rec in records:
         result = rec.get("result")
-        if rec.get("tool") != "view_card" or not isinstance(result, dict):
+        if not rec.get("tool") or not isinstance(result, dict):
             continue
         name = result.get("screenshot")
         if isinstance(name, str) and (run / name).is_file():
