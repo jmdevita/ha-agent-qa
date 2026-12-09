@@ -71,7 +71,7 @@ Never add the real upstream to `[egress] allow` to get around this.
 | No card, entities worth seeing | a `dashboard()` of built-in cards, no `card_tag` | `view_card` returns every card's text |
 | Nothing visual | no `dashboard()` | no `view_card` tool; the agent uses `get_sensors` |
 
-Row expansion clicks `[aria-expanded="false"]` inside the card's shadow root; a card built differently needs its own `@tool`, under a name other than `view_card`. A card distributed separately from the integration is not installed by the core.
+Row expansion clicks `[aria-expanded="false"]` inside the card's shadow root; on a card built differently the agent opens rows itself with `read_page` and `click`. The agent can also replace the dashboard's cards (`set_dashboard`) and operate any page, so the prepared dashboard only needs the cards worth seeing by default, not one per option. A card distributed separately from the integration is not installed by the core.
 
 ### 2.4 Polling or push
 

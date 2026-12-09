@@ -146,9 +146,18 @@ class ParcelPlugin(Plugin):
 
 ### Generic tools
 
-`read_change`, `plan`, `set_profile`, `set_timezone`, `get_sensors`, `view_card`, `refresh_and_settle`, `capture_events`, `set_log_level`, `read_log`, `call_service`, `get_devices`, `add_automation`, `restart_ha`, `reload_entry`, `record_result`, `finish`.
+`read_change`, `plan`, `set_profile`, `set_timezone`, `get_sensors`, `view_card`, `set_dashboard`, `open_page`, `read_page`, `click`, `type_text`, `press_key`, `ws_command`, `refresh_and_settle`, `capture_events`, `set_log_level`, `read_log`, `call_service`, `get_devices`, `add_automation`, `restart_ha`, `reload_entry`, `record_result`, `finish`.
 
 `set_profile` checks the browser page afterwards and fails if the page does not use what was saved. It refuses a language the frontend has no translation for (such as `en-AU`), because the page would silently fall back to `en`. `view_card` says when a screenshot is identical to an earlier one, so a setting that never reached the page is not mistaken for a pass. `read_log` returns the integration's log entries from the run with secrets removed; `set_log_level` turns on its debug or info logging first. `call_service` calls any service (the integration's own included) over the websocket, as the frontend does, so a refused call comes back with Home Assistant's reason (the key that failed validation, or the integration's own error) and, when the data was invalid, the service's fields; `get_devices` lists the integration's device ids for services that take one; `add_automation` creates and loads an automation, for example on one of the integration's device triggers. The generated `configuration.yaml` includes `automations.yaml`, `scripts.yaml` and `scenes.yaml` as a fresh install does. `view_card` reads text through nested shadow roots, so built-in cards (markdown, entities, tiles) read as they look.
+
+**Using the page.** The prepared dashboard cannot know which card options or controls a change adds, so the agent can build and operate pages itself:
+
+- `set_dashboard` replaces the test dashboard's cards with ones the agent chooses (a card with an option the change adds, for example) and opens it. It keeps the view's path, so `view_card` still works, and it creates the dashboard when the plugin has none. Called without cards it puts the prepared dashboard back; every run starts from the prepared one.
+- `open_page` loads any Home Assistant page and returns it as a tree of what is on it (text, buttons, text boxes), read through shadow roots, with a ref such as `e163` for each element that can be operated. `read_page` returns the same for the page as it is now, without reloading, optionally after a wait.
+- `click`, `type_text` and `press_key` operate an element by its ref and return the page afterwards. Refs are only good for the latest reading. Each of these tools can save a screenshot, which counts as evidence like `view_card`'s.
+- `ws_command` sends a websocket command, for those an integration registers for its card.
+
+The sidebar is left out of page readings. They are cut at 12,000 characters.
 
 ### Harness checks
 
@@ -254,7 +263,8 @@ The workflow has not been run on GitHub yet.
 
 ## Limits in v0.1
 
-- `view_card` expands rows by clicking `[aria-expanded="false"]` inside `card_tag`; cards built differently need their own `@tool`.
+- `view_card` expands rows by clicking `[aria-expanded="false"]` inside `card_tag`; on cards built differently the agent opens rows itself with `read_page` and `click`.
+- Page readings come from the accessibility tree: a chart drawn on a canvas, or a control with no role or label, reads as little or nothing, and elements inside closed shadow roots are not reached.
 - HA config seeds that already contain users are not supported: onboarding creates the test user.
 - Integrations that need a custom certificate authority inside Home Assistant, HTTP/2 push or a login relay are not supported.
 

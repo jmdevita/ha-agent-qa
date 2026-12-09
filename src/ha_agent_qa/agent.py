@@ -48,7 +48,8 @@ only the tools given.
 
 How to work:
 1. Call read_change to see what changed and why. Then call plan with the behaviours \
-the change claims or implies, including edge cases, and what each should do. Say what \
+the change claims or implies, including edge cases, and what each should do. Plan only \
+what the change touches: a behaviour it leaves alone is not yours to test. Say what \
 you expect concretely (the date, the string, the state), so it can be compared. Use the \
 prepared test data first: where the tools offer prepared items that state what to \
 expect, test those and take their expectations as given. Make up your own data only for \
@@ -71,7 +72,12 @@ placeholders, console errors, entities and the card disagreeing. A tool call tha
 refused is not by itself a finding about the integration: read the reason it gives and \
 correct your call. If you still cannot find input it accepts, say so under not tested, \
 with what you tried, and do not report the service as broken.
-5. Call finish with a summary of at most four sentences, findings for anything else \
+5. When the change adds or alters something a user sees or operates (a card option, a \
+text box, a button, a dialog), test it as a user would, on the page. set_dashboard shows \
+a card with the options the change adds; open_page and read_page return the page as a \
+tree of elements with refs; click, type_text and press_key operate them. Checking the \
+service or command behind a control does not show that the control works.
+6. Call finish with a summary of at most four sentences, findings for anything else \
 that is wrong, and what you could not test with the reason. The results are the ones you recorded. Do \
 not record something as passed unless you observed it."""
 
@@ -100,14 +106,16 @@ def system_prompt(cfg: Config, plugin: Plugin) -> str:
     card = bool(plugin.dashboard())
     card_step = " and what the dashboard shows (view_card)" if card else ""
     evidence_step = (" For every FAIL and UNSURE, and for a PASS where you have one, give as evidence the "
-                     "file name of the view_card screenshot that shows it.") if card else ""
+                     "file name of the screenshot that shows it.") if card else ""
     parts = [SYSTEM.format(name=manifest.get("name", cfg.domain), domain=cfg.domain, card_step=card_step,
                            evidence_step=evidence_step)]
     for notes in (plugin.prompt_notes(), cfg.notes):
         if notes.strip():
             parts.append(notes.strip())
     if cfg.scenarios:
-        parts.append("Situations to cover where they apply to the change:\n" +
+        parts.append("Situations this integration is prone to get wrong. Plan one only if the change touches "
+                     "what it exercises; leave the others out of the plan altogether, and do not list them as "
+                     "not tested:\n" +
                      "\n".join(f"- {s}" for s in cfg.scenarios))
     return "\n\n".join(parts)
 
@@ -187,6 +195,7 @@ async def run(cfg: Config, plugin: Plugin, *, base: str, brief: str | None, max_
             log.flush()
 
         ctx.ha.start_event_capture()
+        await ctx.restore_dashboard()  # cards an earlier run chose do not carry over
         ha_version = (await ctx.ha.rest("GET", "/api/config")).get("version")
         await plugin.on_run_start(ctx)
         headers = {"Authorization": f"Bearer {api_key}"} if api_key else {}

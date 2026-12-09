@@ -77,6 +77,24 @@ CARD_TEXT_JS = """(tag) => {
 }"""
 
 
+# The sidebar is the same on every page and more than half of a page reading. The
+# reading keeps whatever is displayed, so the sidebar is taken out of the layout
+# while the page is read and put back before any screenshot.
+SHOW_SIDEBAR_JS = """(show) => {
+  const walk = (root) => {
+    for (const el of root.querySelectorAll('*')) {
+      if (el.tagName === 'HA-SIDEBAR') { el.style.display = show ? '' : 'none'; return true; }
+      if (el.shadowRoot && walk(el.shadowRoot)) return true;
+    }
+    return false;
+  };
+  return walk(document);
+}"""
+
+MAX_PAGE = 12_000  # characters of one page reading shown to the model
+REF = re.compile(r"(?:f\d+)?e\d+")  # f1e163 after the page has been loaded again
+DEFAULT_VIEW = "test"
+
 LOCALE_JS = """() => {
   const hass = document.querySelector('home-assistant')?.hass;
   if (!hass?.locale) return null;
@@ -123,6 +141,7 @@ class Session:
         self.expected: list[list] = []  # [first, end) log lines where errors were forced on purpose
         self.data: dict | None = None  # the test data in place, as the plugin last declared it
         self.scrubber = safety.Scrubber(safety.secret_values(cfg, self.state), cfg.scrub, plugin.scrub)
+        self.own_dashboard = False  # the agent replaced the plugin's dashboard with cards of its own
         self._pw = self._browser = self._page = None
 
     def expect_errors(self, on: bool = True):
@@ -237,10 +256,101 @@ class Session:
 
     def dashboard_url(self) -> str | None:
         dashboard = self.plugin.dashboard()
-        if not dashboard:
+        if not dashboard and not self.own_dashboard:
             return None
-        view = (dashboard.get("views") or [{}])[0].get("path", 0)
-        return f"{self.state['ha_url']}/{self.cfg.dashboard_path}/{view}"
+        return f"{self.state['ha_url']}/{self.cfg.dashboard_path}/{self.view_path()}"
+
+    def view_path(self) -> str:
+        """Path of the test dashboard's view: the plugin's, so view_card keeps
+        working on cards the agent chose, or a default when the plugin has none."""
+        views = (self.plugin.dashboard() or {}).get("views") or [{}]
+        return str(views[0].get("path") or DEFAULT_VIEW)
+
+    async def save_dashboard(self, config: dict) -> None:
+        """Save the test dashboard, creating it first if bootstrap made none."""
+        path = self.cfg.dashboard_path
+        if not any(d["url_path"] == path for d in await self.ha.ws("lovelace/dashboards/list")):
+            await self.ha.ws("lovelace/dashboards/create", url_path=path, title=f"QA {self.cfg.domain}",
+                             mode="storage", require_admin=False, show_in_sidebar=True, icon="mdi:test-tube")
+        await self.ha.ws("lovelace/config/save", url_path=path, config=config)
+
+    async def restore_dashboard(self) -> None:
+        """Put the plugin's dashboard back, so cards an earlier run chose do not carry over."""
+        from .plugin import plugin_dashboard
+
+        dashboard = plugin_dashboard(self.plugin, await self.entities())
+        if dashboard:
+            await self.save_dashboard(dashboard)
+        self.own_dashboard = False
+
+    async def shot(self, label: str) -> dict:
+        """Save a screenshot of the page; says when it is identical to an earlier one."""
+        if not self.out:
+            return {}
+        page = await self.page()
+        self.shots += 1
+        name = f"{self.shots:02d}-{re.sub(r'[^A-Za-z0-9]+', '-', label)[:40]}.png"
+        await page.screenshot(path=self.out / name, full_page=True)
+        result = {"screenshot": name}
+        digest = hashlib.sha1((self.out / name).read_bytes()).hexdigest()
+        if digest in self.shot_hashes:
+            # Same pixels as before: whatever changed since did not reach the page.
+            result["same_as"] = self.shot_hashes[digest]
+            result["note"] = (f"this screenshot is identical to {self.shot_hashes[digest]}; nothing you "
+                              "changed since then is visible on the page")
+        else:
+            self.shot_hashes[digest] = name
+        return result
+
+    async def read_page(self, screenshot: str | None = None, wait_seconds: float = 0) -> dict:
+        """The page as it is now, without reloading: its elements as a tree with
+        a ref for each one that can be operated, plus console errors."""
+        page = await self.page()
+        if page.url in ("", "about:blank"):
+            raise RuntimeError("no page is open yet: call open_page or set_dashboard first")
+        await page.wait_for_timeout(int(min(max(wait_seconds, 0), 15) * 1000))
+        await page.evaluate(SHOW_SIDEBAR_JS, False)
+        try:
+            tree = await page.locator("body").aria_snapshot(mode="ai")
+        finally:
+            await page.evaluate(SHOW_SIDEBAR_JS, True)
+        result = {"url": page.url.replace(self.state["ha_url"], "") or "/", "page": trim_page(tree),
+                  "console_errors": list(self.console)}
+        if screenshot:
+            result.update(await self.shot(screenshot))
+        return result
+
+    async def element(self, ref: str):
+        """The element a page reading called ``ref``."""
+        ref = str(ref).strip(" []").removeprefix("ref=")
+        if not REF.fullmatch(ref):
+            raise RuntimeError(f"{ref!r} is not a ref: use one from the latest page reading, such as e163")
+        page = await self.page()
+        if page.url in ("", "about:blank"):
+            raise RuntimeError("no page is open yet: call open_page or set_dashboard first")
+        return page.locator(f"aria-ref={ref}")
+
+    async def act(self, ref: str | None, what) -> None:
+        """Run one action on an element (or the page when ref is None), turning
+        Playwright's timeout into a message the model can act on."""
+        from playwright.async_api import Error as PlaywrightError
+
+        target = await self.element(ref) if ref else await self.page()
+        try:
+            await what(target)
+        except PlaywrightError as err:
+            first = str(err).splitlines()[0][:200]
+            raise RuntimeError(f"could not do that on {ref or 'the page'}: {first}. Refs are only good for the "
+                               "latest page reading and for elements that are visible and enabled: call "
+                               "read_page and use a ref from it") from None
+
+
+def trim_page(tree: str) -> str:
+    """A page reading short enough to show the model."""
+    if len(tree) <= MAX_PAGE:
+        return tree
+    kept = tree[:MAX_PAGE].rsplit("\n", 1)[0]
+    return f"{kept}\n(cut: {len(tree) - len(kept)} more characters; a simpler dashboard reads in full)"
 
 
 def service_fields(description: dict) -> str:
@@ -349,22 +459,120 @@ class CoreTools:
                 await page.wait_for_timeout(150)
         texts = await page.evaluate(CARD_TEXT_JS, tag)
         result = {"cards": texts, "console_errors": list(ctx.console)}
-        if ctx.out:
-            ctx.shots += 1
-            name = f"{ctx.shots:02d}-{re.sub(r'[^A-Za-z0-9]+', '-', label)[:40]}.png"
-            await page.screenshot(path=ctx.out / name, full_page=True)
-            result["screenshot"] = name
-            digest = hashlib.sha1((ctx.out / name).read_bytes()).hexdigest()
-            if digest in ctx.shot_hashes:
-                # Same pixels as before: whatever changed since did not reach the page.
-                result["same_as"] = ctx.shot_hashes[digest]
-                result["note"] = (f"this screenshot is identical to {ctx.shot_hashes[digest]}; nothing you "
-                                  "changed since then is visible on the dashboard")
-            else:
-                ctx.shot_hashes[digest] = name
+        result.update(await ctx.shot(label))
         if not texts:
             result["note"] = f"no {tag.lower()} found on the page"
         return result
+
+    @tool
+    async def set_dashboard(self, ctx: Session, cards: list[dict] | None = None, screenshot: str | None = None):
+        """Replace the cards on the test dashboard with ones you choose, then open it and return the page as read_page does. Use it to show a card with the options a change adds or alters, which the prepared dashboard does not set. A card Home Assistant cannot draw shows its error on the page.
+
+        Args:
+            cards: Lovelace card configs, e.g. [{"type": "custom:my-card", "some_option": true}]; leave out to put the prepared dashboard back
+            screenshot: short name to save a screenshot under
+        """
+        if cards is None:
+            await ctx.restore_dashboard()
+            if not ctx.dashboard_url():
+                return {"restored": True, "note": "this integration has no prepared dashboard"}
+        else:
+            if not isinstance(cards, list) or not all(isinstance(c, dict) and c.get("type") for c in cards):
+                raise RuntimeError('cards must be a list of card configs, each with a "type"')
+            view = ctx.view_path()
+            await ctx.save_dashboard({"views": [{"title": "Test", "path": view, "cards": cards}]})
+            ctx.own_dashboard = True
+        return await self.open_page(ctx, screenshot=screenshot)
+
+    @tool
+    async def open_page(self, ctx: Session, path: str | None = None, screenshot: str | None = None):
+        """Load a Home Assistant page in the browser and return it as a tree of what is on it: text, buttons, text boxes, with a ref such as e163 for each element you can operate with click, type_text and press_key. Loading resets anything typed into the page; to look again without reloading, use read_page.
+
+        Args:
+            path: page path such as /config/integrations; leave out for the test dashboard
+            screenshot: short name to save a screenshot under
+        """
+        if path is None:
+            url = ctx.dashboard_url()
+            if not url:
+                raise RuntimeError("there is no test dashboard yet: give a path, or call set_dashboard with cards")
+        elif not path.startswith("/") or path.startswith("//"):
+            raise RuntimeError("path must be a Home Assistant path starting with /, such as /config/integrations")
+        else:
+            url = ctx.state["ha_url"] + path
+        page = await ctx.page()
+        ctx.console.clear()
+        await page.goto(url, wait_until="networkidle")
+        return await ctx.read_page(screenshot, wait_seconds=1.5)
+
+    @tool
+    async def read_page(self, ctx: Session, screenshot: str | None = None, wait_seconds: float = 0):
+        """The open page as it is now, without reloading it: the same tree as open_page, with fresh refs. Use it to see what an action led to, or what the page shows after waiting.
+
+        Args:
+            screenshot: short name to save a screenshot under
+            wait_seconds: wait this long first (at most 15), e.g. for a message that should disappear
+        """
+        return await ctx.read_page(screenshot, wait_seconds)
+
+    @tool
+    async def click(self, ctx: Session, ref: str, screenshot: str | None = None):
+        """Click an element of the open page, then return the page as read_page does.
+
+        Args:
+            ref: the element's ref from the latest page reading, e.g. e163
+            screenshot: short name to save a screenshot under
+        """
+        await ctx.act(ref, lambda el: el.click(timeout=5000))
+        return await ctx.read_page(screenshot, wait_seconds=0.6)
+
+    @tool
+    async def type_text(self, ctx: Session, ref: str, text: str, clear: bool = True, wait_seconds: float = 1.5,
+                        screenshot: str | None = None):
+        """Type into a text box of the open page, key by key as a person would, then return the page as read_page does. It does not press Enter; use press_key for that.
+
+        Args:
+            ref: the text box's ref from the latest page reading
+            text: what to type
+            clear: empty the box first (default true)
+            wait_seconds: how long to wait before reading the page, for anything the page does after typing stops (default 1.5)
+            screenshot: short name to save a screenshot under
+        """
+        async def typing(el):
+            if clear:
+                await el.fill("", timeout=5000)
+            await el.press_sequentially(text, delay=15, timeout=15000)
+
+        await ctx.act(ref, typing)
+        return await ctx.read_page(screenshot, wait_seconds)
+
+    @tool
+    async def press_key(self, ctx: Session, key: str, ref: str | None = None, screenshot: str | None = None):
+        """Press a key on the open page, then return the page as read_page does.
+
+        Args:
+            key: Enter, Escape, Tab, ArrowDown, ArrowUp, Backspace, or a combination such as Shift+Tab
+            ref: the element to press it on; leave out to press it on whatever has focus
+            screenshot: short name to save a screenshot under
+        """
+        if ref:
+            await ctx.act(ref, lambda el: el.press(key, timeout=5000))
+        else:
+            await ctx.act(None, lambda page: page.keyboard.press(key))
+        return await ctx.read_page(screenshot, wait_seconds=0.6)
+
+    @tool
+    async def ws_command(self, ctx: Session, type: str, data: dict | None = None):
+        """Send a Home Assistant websocket command and return its result, as the frontend does. Use it for a command the integration registers (the change shows its type and fields).
+
+        Args:
+            type: the command type, e.g. my_domain/items
+            data: the command's other fields, if it has any
+        """
+        try:
+            return await ctx.ha.ws(type, **(data or {}))
+        except CommandError as err:
+            raise RuntimeError(f"{type} was refused ({err.code}): {err.reason}") from None
 
     @tool
     async def set_log_level(self, ctx: Session, level: Literal["debug", "info", "warning", "error"]):
@@ -535,7 +743,7 @@ class CoreTools:
             observed: the exact strings you saw. For UNSURE, the values that disagree or why it cannot be decided
             setup: the data, time zone and profile in place
             repro: for FAIL, the exact data that reproduces it
-            evidence: file name of the view_card screenshot that shows it, if there is one
+            evidence: file name of the screenshot that shows it, if there is one
         """
         entry = reports.record(ctx.ledger, id, result, observed, setup, repro, evidence, ctx.step, data=ctx.data)
         ctx.save_ledger()

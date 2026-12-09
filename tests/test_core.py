@@ -607,3 +607,132 @@ def test_agent_made_fail_is_marked():
     text = reports.render(reports.from_ledger(ledger, "Two fails."))
     assert "1 of these rest on test data the agent made" in text
     assert "⚠️ made by the agent" in text and "prepared: scenario pr106-dates" in text
+
+
+def _page_session(plugin, ws, dashboards=()):
+    """A Session with no stack behind it: enough for the dashboard and page tools."""
+    from ha_agent_qa.session import Session
+
+    calls = []
+
+    async def record(msg_type, **payload):
+        calls.append((msg_type, payload))
+        if msg_type == "lovelace/dashboards/list":
+            return [{"url_path": d} for d in dashboards]
+        return await ws(msg_type, **payload) if ws else None
+
+    ctx = Session.__new__(Session)
+    ctx.plugin, ctx.own_dashboard, ctx.out = plugin, False, None
+    ctx.cfg = SimpleNamespace(domain="parcelapp", dashboard_path="qa-parcelapp")
+    ctx.state = {"ha_url": "http://ha"}
+    ctx.ha = SimpleNamespace(ws=record)
+    return ctx, calls
+
+
+def test_set_dashboard_keeps_the_plugins_view_and_checks_the_cards():
+    from ha_agent_qa import Plugin
+    from ha_agent_qa.session import CoreTools
+
+    class WithCard(Plugin):
+        def dashboard(self):
+            return {"views": [{"path": "parcels", "cards": [{"type": "custom:parcelapp-card"}]}]}
+
+    tools = CoreTools()
+    opened = []
+
+    async def open_page(ctx, path=None, screenshot=None):
+        opened.append(ctx.dashboard_url())
+        return {"page": "..."}
+
+    tools.open_page = open_page
+    ctx, calls = _page_session(WithCard(None), None, dashboards=["qa-parcelapp"])
+    cards = [{"type": "custom:parcelapp-card", "show_add": True}]
+    asyncio.run(tools.set_dashboard(ctx, cards))
+    assert calls[-1] == ("lovelace/config/save", {"url_path": "qa-parcelapp", "config": {
+        "views": [{"title": "Test", "path": "parcels", "cards": cards}]}})
+    assert opened == ["http://ha/qa-parcelapp/parcels"] and ctx.own_dashboard
+
+    try:
+        asyncio.run(tools.set_dashboard(ctx, [{"show_add": True}]))
+    except RuntimeError as err:
+        assert '"type"' in str(err)
+    else:
+        raise AssertionError("a card without a type was accepted")
+
+
+def test_set_dashboard_works_without_a_prepared_dashboard():
+    from ha_agent_qa import Plugin
+    from ha_agent_qa.session import CoreTools
+
+    tools = CoreTools()
+
+    async def open_page(ctx, path=None, screenshot=None):
+        return {"url": ctx.dashboard_url()}
+
+    tools.open_page = open_page
+    ctx, calls = _page_session(Plugin(None), None)
+    assert ctx.dashboard_url() is None
+    result = asyncio.run(tools.set_dashboard(ctx, [{"type": "markdown", "content": "hi"}]))
+    assert [c[0] for c in calls] == ["lovelace/dashboards/list", "lovelace/dashboards/create", "lovelace/config/save"]
+    assert result == {"url": "http://ha/qa-parcelapp/test"}
+
+
+def test_page_tools_refuse_what_is_not_a_ref_or_a_path():
+    from ha_agent_qa import Plugin
+    from ha_agent_qa.session import CoreTools
+
+    ctx, _ = _page_session(Plugin(None), None)
+    for call, expected in ((ctx.element("the Add button"), "is not a ref"),
+                           (CoreTools().open_page(ctx, "https://example.com"), "starting with /"),
+                           (CoreTools().open_page(ctx), "no test dashboard")):
+        try:
+            asyncio.run(call)
+        except RuntimeError as err:
+            assert expected in str(err), err
+        else:
+            raise AssertionError(f"expected an error with {expected!r}")
+
+
+def test_ws_command_passes_fields_and_explains_a_refusal():
+    from ha_agent_qa import Plugin
+    from ha_agent_qa.ha import CommandError
+    from ha_agent_qa.session import CoreTools
+
+    async def ws(msg_type, **payload):
+        if msg_type == "parcelapp/carriers":
+            return {"carriers": [], "asked": payload}
+        raise CommandError(msg_type, {"code": "unknown_command", "message": "Unknown command."})
+
+    ctx, _ = _page_session(Plugin(None), ws)
+    assert asyncio.run(CoreTools().ws_command(ctx, "parcelapp/carriers", {"q": "u"})) == {"carriers": [], "asked": {"q": "u"}}
+    try:
+        asyncio.run(CoreTools().ws_command(ctx, "parcelapp/nope"))
+    except RuntimeError as err:
+        assert str(err) == "parcelapp/nope was refused (unknown_command): Unknown command."
+    else:
+        raise AssertionError("expected a refusal")
+
+
+def test_trim_page_cuts_on_a_line_and_says_so():
+    from ha_agent_qa.session import MAX_PAGE, trim_page
+
+    assert trim_page("- button [ref=e1]") == "- button [ref=e1]"
+    long = "\n".join(f"- button \"row {n}\" [ref=e{n}]" for n in range(2000))
+    cut = trim_page(long)
+    assert len(cut) < MAX_PAGE + 100 and "more characters" in cut.splitlines()[-1]
+    assert cut.splitlines()[-2].endswith("]")  # no half line
+
+
+def test_screenshots_from_the_page_tools_count_as_evidence(tmp_path):
+    from ha_agent_qa import report
+
+    for name in ("01-card.png", "02-typed.png"):
+        (tmp_path / name).write_bytes(b"png")
+    records = [{"step": 3, "tool": "view_card", "result": {"screenshot": "01-card.png", "cards": ["Parcels"]}},
+               {"step": 5, "tool": "type_text", "result": {"screenshot": "02-typed.png", "page": "- textbox"}},
+               {"step": 6, "tool": "click", "result": {"screenshot": "03-missing.png"}}]
+    shots = report.screenshots(tmp_path, records)
+    assert set(shots) == {"01-card.png", "02-typed.png"} and shots["02-typed.png"] == {"step": 5, "cards": []}
+    data = {"results": [{"evidence": "02-typed.png"}, {"evidence": "03-missing.png"}]}
+    report.check_evidence(data, shots)
+    assert [r["evidence"] for r in data["results"]] == ["02-typed.png", ""]
