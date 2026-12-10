@@ -743,7 +743,7 @@ class CoreTools:
             observed: the exact strings you saw. For UNSURE, the values that disagree or why it cannot be decided
             setup: the data, time zone and profile in place
             repro: for FAIL, the exact data that reproduces it
-            evidence: file name of the screenshot that shows it, if there is one
+            evidence: file name of the one screenshot that shows it best, if there is one
         """
         entry = reports.record(ctx.ledger, id, result, observed, setup, repro, evidence, ctx.step, data=ctx.data)
         ctx.save_ledger()

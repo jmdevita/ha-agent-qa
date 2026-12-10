@@ -736,3 +736,107 @@ def test_screenshots_from_the_page_tools_count_as_evidence(tmp_path):
     data = {"results": [{"evidence": "02-typed.png"}, {"evidence": "03-missing.png"}]}
     report.check_evidence(data, shots)
     assert [r["evidence"] for r in data["results"]] == ["02-typed.png", ""]
+
+
+def test_evidence_naming_several_screenshots_keeps_the_first_of_this_run():
+    from ha_agent_qa import report
+
+    shots = {"03-multi.png": {}, "04-open.png": {}, "09-arrow.png": {}}
+    data = {"results": [{"evidence": "03-multi.png, 04-open.png, 05-gone.png"},
+                        {"evidence": "runs/x/09-arrow"},
+                        {"evidence": "05-gone.png; `04-open.png`"},
+                        {"evidence": "get_sensors after refresh (raw data sensor)"},
+                        {"evidence": None}]}
+    report.check_evidence(data, shots)
+    assert [r["evidence"] for r in data["results"]] == ["03-multi.png", "09-arrow.png", "04-open.png", "", ""]
+
+
+def _reviewed_report():
+    rows = [("B1", "PASS", "offers the matching carriers as choices", "left a search box; typing filters"),
+            ("B2", "PASS", "UPS is filled in", "the card filled in UPS"),
+            ("B3", "FAIL", "x", "y")]
+    return {"summary": "Works.", "findings": [], "not_tested": [], "results": [
+        {"id": i, "behaviour": f"behaviour {i}", "expected": e, "observed": o, "result": r, "setup": "",
+         "repro": "", "evidence": ""} for i, r, e, o in rows]}
+
+
+def test_review_moves_a_contradicted_pass_to_unsure_and_nothing_else():
+    from ha_agent_qa import report
+
+    data = _reviewed_report()
+    assert [i["id"] for i in report.review_items(data)] == ["B1", "B2"]  # only passes are reviewed
+    changed = report.apply_review(data, [
+        {"id": "B1", "met": "no", "why": "a search box is not a list of choices."},
+        {"id": "B2", "met": "partly", "why": "says nothing of the animation"},
+        {"id": "B3", "met": "no", "why": "not a pass, so not the review's to change"},
+        {"id": "B9", "met": "no", "why": "no such result"}, "junk"])
+    assert changed == ["B1"]
+    assert [r["result"] for r in data["results"]] == ["UNSURE", "PASS", "FAIL"]
+    assert "moved 1 pass to could not test" in data["summary"]
+    row = report.untested(data)[0]
+    assert row["behaviour"] == "behaviour B1"
+    assert "Recorded as passed" in row["reason"] and "a search box is not a list of choices." in row["reason"]
+    assert "offers the matching carriers" in row["reason"] and "left a search box" in row["reason"]
+    assert report.counts(data)["PASS"] == 1
+    passed = "\n".join(report.results_table(report.by_result(data, "PASS")))
+    assert "| Review |" in passed and "Only partly shown: says nothing of the animation" in passed
+    assert "| Review |" not in "\n".join(report.results_table(report.by_result(_reviewed_report(), "PASS")))
+
+    untouched = _reviewed_report()
+    assert report.apply_review(untouched, None) == [] and untouched["summary"] == "Works."
+
+
+def test_review_changes_nothing_when_the_model_cannot_be_reached():
+    from ha_agent_qa import agent
+
+    class Down:
+        def post(self, *args, **kwargs):
+            raise agent.aiohttp.ClientError("connection refused")
+
+    ctx = SimpleNamespace(final=_reviewed_report(), http=Down())
+    result = asyncio.run(agent.review(ctx, "http://model/v1/chat/completions", {}, None, {"model": "m"}))
+    assert result["downgraded"] == [] and "ClientError" in result["skipped"]
+    assert [r["result"] for r in ctx.final["results"]] == ["PASS", "PASS", "FAIL"]
+
+
+def test_review_reads_the_models_tool_call():
+    from ha_agent_qa import agent
+
+    sent = {}
+
+    class Reply:
+        status = 200
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *exc):
+            return False
+
+        async def json(self):
+            args = {"verdicts": [{"id": "B1", "met": "no", "why": "not the choices"},
+                                 {"id": "B2", "met": "yes", "why": "UPS filled in"}]}
+            return {"choices": [{"message": {"tool_calls": [{"function": {"arguments": __import__("json").dumps(args)}}]}}]}
+
+    class Http:
+        def post(self, url, **kwargs):
+            sent.update(kwargs["json"])
+            return Reply()
+
+    ctx = SimpleNamespace(final=_reviewed_report(), http=Http())
+    result = asyncio.run(agent.review(ctx, "http://model", {}, None, {"model": "m", "temperature": 0}))
+    assert result["checked"] == 2 and result["downgraded"] == ["B1"]
+    assert sent["tools"][0]["function"]["name"] == "review" and "B3" not in sent["messages"][1]["content"]
+
+
+def test_stuck_note_after_many_calls_without_a_recorded_result():
+    from ha_agent_qa.agent import STUCK_AFTER, stuck_note
+
+    counts: dict = {}
+    notes = [stuck_note(counts, "call_service") for _ in range(STUCK_AFTER + 4)]
+    assert notes[: STUCK_AFTER - 1] == [None] * (STUCK_AFTER - 1)
+    assert f"called call_service {STUCK_AFTER} times" in notes[STUCK_AFTER - 1]
+    assert notes[STUCK_AFTER : STUCK_AFTER + 3] == [None] * 3 and notes[-1]  # repeats every four calls
+    assert stuck_note(counts, "type_text") is None  # counted per tool
+    assert stuck_note(counts, "record_result") is None and counts == {}  # recording starts over
+    assert stuck_note(counts, "call_service") is None

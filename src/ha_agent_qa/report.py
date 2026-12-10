@@ -58,7 +58,8 @@ FINISH_PARAMETERS = {
         "findings": {
             "type": "array",
             "description": "Anything wrong that is not a failed behaviour: cosmetic problems, raw or blank "
-                           "values, problems that are not part of the change.",
+                           "values, problems that are not part of the change. Only what you saw in this run "
+                           "and believe is wrong: leave out what works as intended and what you did not check.",
             "items": {
                 "type": "object",
                 "properties": {
@@ -71,8 +72,9 @@ FINISH_PARAMETERS = {
         },
         "not_tested": {
             "type": "array",
-            "description": "Behaviours of the change that you did not plan or record and could not test. "
-                           "Leave out anything you recorded as UNSURE: it is already listed with your reason.",
+            "description": "Behaviours the change claims that you did not plan or record and could not "
+                           "test. Leave out anything you recorded as UNSURE (it is already listed with your "
+                           "reason) and anything the change does not touch.",
             "items": {
                 "type": "object",
                 "properties": {"behaviour": _TEXT, "reason": {**_TEXT, "description": "Why it could not be tested"}},
@@ -212,10 +214,81 @@ def check_evidence(data: dict, shots: dict[str, dict]) -> None:
     an invented file name never becomes a pointer. The core can tell that the
     file exists, not that it shows what the model says it shows."""
     for row in data["results"]:
-        name = Path(row.get("evidence") or "").name  # the model may add a folder
-        if name and name not in shots and f"{name}.png" in shots:
-            name += ".png"
-        row["evidence"] = name if name in shots else ""
+        row["evidence"] = next((n for n in _shot_names(row.get("evidence")) if n in shots), "")
+
+
+def _shot_names(evidence) -> list[str]:
+    """The file names in what the model gave as evidence. It may name several
+    (the first one of this run is kept), add a folder, or leave off .png."""
+    names = []
+    for part in re.split(r"[,;\s]+", str(evidence or "")):
+        name = Path(part.strip("`'\"()[]")).name
+        if name:
+            names += [name] if name.lower().endswith(".png") else [name, f"{name}.png"]
+    return names
+
+
+#: JSON schema of the review's answer.
+REVIEW_PARAMETERS = {
+    "type": "object",
+    "properties": {
+        "verdicts": {
+            "type": "array",
+            "description": "One entry for every item given.",
+            "items": {
+                "type": "object",
+                "properties": {
+                    "id": _TEXT,
+                    "met": {"type": "string", "enum": ["yes", "partly", "no"]},
+                    "why": {**_TEXT, "description": "One sentence, quoting the words that decide it"},
+                },
+                "required": ["id", "met", "why"],
+            },
+        },
+    },
+    "required": ["verdicts"],
+}
+
+REVIEW = """A tester recorded each item below as PASS. For each one you get what was expected and what the \
+tester wrote down as observed. Decide from those two texts alone, without guessing what the software does:
+
+- "yes": the observation shows that what was expected happened.
+- "partly": it shows some of what was expected and is silent on the rest.
+- "no": the observation describes something other than what was expected, or says it did not happen, or \
+was not tested. Example: expected "offers the matching carriers as choices", observed "left an empty search \
+box, typing filters the list" is "no", because a search box is not the choices that were expected.
+
+Call review with a verdict for every item."""
+
+
+def review_items(data: dict) -> list[dict]:
+    """What a review needs of each passed result."""
+    return [{"id": r["id"], "behaviour": r["behaviour"], "expected": r["expected"], "observed": r["observed"]}
+            for r in by_result(data, "PASS")]
+
+
+def apply_review(data: dict, verdicts) -> list[str]:
+    """Turn a PASS into UNSURE where the review found that the observation does
+    not show what was expected, and note on a PASS what the observation leaves
+    out where it shows only part. Nothing is ever upgraded. Returns the ids
+    moved to UNSURE."""
+    rows = {r["id"]: r for r in by_result(data, "PASS")}
+    changed = []
+    for verdict in verdicts if isinstance(verdicts, list) else []:
+        row = rows.get(_text(verdict.get("id"))) if isinstance(verdict, dict) else None
+        met = str(verdict.get("met")).strip().lower() if row else ""
+        if met not in ("no", "partly"):
+            continue
+        row["review"] = _text(verdict.get("why")) or "no reason given"
+        if met == "no":
+            row["result"] = "UNSURE"
+            changed.append(row["id"])
+    if changed:
+        many = len(changed) != 1
+        data["summary"] = (f"{data['summary']} A review of the recorded results moved {len(changed)} "
+                           f"pass{'es' if many else ''} to could not test, because what was observed does not "
+                           f"show what was expected.").strip()
+    return changed
 
 
 def counts(data: dict) -> dict[str, int]:
@@ -287,12 +360,15 @@ def results_table(rows: list[dict], links: dict | None = None, repro: bool = Fal
     the agent made."""
     shown = any(r.get("evidence") for r in rows)
     sourced = any(agent_made(r) for r in rows)
+    noted = any(r.get("review") for r in rows if r["result"] == "PASS")
     keys = ["behaviour"] + (["setup"] if any(r["setup"] for r in rows) else []) + ["expected", "observed"]
-    head = (["#", *(k.capitalize() for k in keys)] + (["Data"] if sourced else []) + (["Repro"] if repro else [])
-            + (["Screenshot"] if shown else []))
+    head = (["#", *(k.capitalize() for k in keys)] + (["Review"] if noted else []) + (["Data"] if sourced else [])
+            + (["Repro"] if repro else []) + (["Screenshot"] if shown else []))
     out = ["| " + " | ".join(head) + " |", "|" + "---|" * len(head)]
     for i, r in enumerate(rows, 1):
         cells = [str(i), *(cell(r[k]) for k in keys)]
+        if noted:
+            cells.append(f"⚠️ Only partly shown: {cell(r['review'])}" if r.get("review") else "")
         if sourced:
             cells.append(("⚠️ " if agent_made(r) else "") + cell(data_label(r)))
         if repro:
@@ -306,11 +382,18 @@ def results_table(rows: list[dict], links: dict | None = None, repro: bool = Fal
 def untested(data: dict) -> list[dict]:
     """What could not be tested: results the agent was unsure of, planned
     behaviours never recorded, and what the agent says it could not reach."""
-    rows = [{"behaviour": r["behaviour"], "reason": r["observed"] or "Could not be decided",
+    rows = [{"behaviour": r["behaviour"], "reason": _unsure_reason(r),
              "evidence": r.get("evidence", "")} for r in by_result(data, "UNSURE")]
     for note in data["not_tested"]:
         rows.append({**note, "reason": note["reason"] or "No reason given", "evidence": ""})
     return rows
+
+
+def _unsure_reason(row: dict) -> str:
+    if row.get("review"):
+        return (f"Recorded as passed, but the observation does not show what was expected ({row['review']}) "
+                f"Expected: {row['expected']} Observed: {row['observed']}")
+    return row["observed"] or "Could not be decided"
 
 
 def untested_table(rows: list[dict], links: dict | None = None) -> list[str]:
