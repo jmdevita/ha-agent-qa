@@ -53,7 +53,9 @@ what the change touches: a behaviour it leaves alone is not yours to test. Say w
 you expect concretely (the date, the string, the state), so it can be compared. Use the \
 prepared test data first: where the tools offer prepared items that state what to \
 expect, test those and take their expectations as given. Make up your own data only for \
-what the prepared data does not cover. An expectation must follow from the change, the \
+what the prepared data does not cover. If three calls have not turned up data that sets a \
+behaviour up, record it UNSURE, saying what data is missing, and move on: steps spent \
+hunting are steps other behaviours do not get. An expectation must follow from the change, the \
 notes below or a prepared item; if it rests on your own reading of a term they do not \
 define, a result that differs is UNSURE, not FAIL.
 2. For each behaviour: put the test data in place with the tools, set the HA time zone \
@@ -96,6 +98,10 @@ FAILING = ("{tool} has now failed {count} times in a row. Read the error instead
            "if what you need does not exist, test something else or record the behaviour as UNSURE.")
 REPEATED = ("This result is identical to the one {tool} returned at step {step}. Calling it again will not "
             "change it: try something else, or record the behaviour as UNSURE and move on.")
+STUCK_AFTER = 8  # calls of one tool without a recorded result before the model is told to move on
+STUCK = ("You have called {tool} {count} times since you last recorded a result. If you are still looking for "
+         "data or a way to set this behaviour up, stop: record it UNSURE, saying what is missing, and go on to "
+         "the next behaviour in your plan. The steps left are for the behaviours you have not tested yet.")
 CUT_OFF = ("Your reply was cut off while you were still deliberating. Do not work it out again. Call \
 record_result for the behaviour you were on: UNSURE, with the values that disagree, if you \
 could not settle it. Then carry on, or call finish.")
@@ -167,6 +173,47 @@ async def run_checks(ctx: Session, plugin: Plugin) -> list[dict]:
     return results
 
 
+def stuck_note(unrecorded: dict[str, int], name: str) -> str | None:
+    """Count a tool call and, when one tool has been called many times without a
+    result being recorded, return what to tell the model. Recording a result
+    starts the count again; the note repeats every few calls after the first."""
+    if name in ("record_result", "plan", "finish"):
+        if name == "record_result":
+            unrecorded.clear()
+        return None
+    count = unrecorded[name] = unrecorded.get(name, 0) + 1
+    if count >= STUCK_AFTER and (count - STUCK_AFTER) % 4 == 0:
+        return STUCK.format(tool=name, count=count)
+    return None
+
+
+async def review(ctx: Session, url: str, headers: dict, timeout, fields: dict) -> dict:
+    """Ask the model, with none of the run in front of it, whether each passed
+    result's observation shows what was expected, and move a pass it answers
+    "no" for to UNSURE. The model that tested tends to pass what it set out to
+    see; read cold, the two texts side by side show when they disagree. A
+    review that cannot be had changes nothing."""
+    items = reports.review_items(ctx.final)
+    if not items:
+        return {"checked": 0, "downgraded": []}
+    schema = {"type": "function", "function": {"name": "review", "description": "Give the verdicts.",
+                                               "parameters": reports.REVIEW_PARAMETERS}}
+    messages = [{"role": "system", "content": reports.REVIEW},
+                {"role": "user", "content": json.dumps(items, indent=1)}]
+    try:
+        async with ctx.http.post(url, headers=headers, timeout=timeout,
+                                 json={**fields, "messages": messages, "tools": [schema]}) as resp:
+            if resp.status >= 400:
+                raise RuntimeError(f"model endpoint returned {resp.status}")
+            reply = (await resp.json())["choices"][0]["message"]
+        calls = reply.get("tool_calls") or []
+        raw = calls[0]["function"]["arguments"] if calls else reply.get("content") or ""
+        verdicts = (json.loads(raw) if isinstance(raw, str) else raw)["verdicts"]
+    except (RuntimeError, aiohttp.ClientError, asyncio.TimeoutError, LookupError, ValueError, TypeError) as err:
+        return {"checked": 0, "downgraded": [], "skipped": f"{type(err).__name__}: {err}"[:200]}
+    return {"checked": len(items), "downgraded": reports.apply_review(ctx.final, verdicts), "verdicts": verdicts}
+
+
 async def run(cfg: Config, plugin: Plugin, *, base: str, brief: str | None, max_steps: int | None,
               headed: bool = False, diff: str | None = None, commit: str | None = None) -> Path:
     base_url, model = os.environ["AGENT_BASE_URL"].rstrip("/"), os.environ["AGENT_MODEL"]
@@ -212,6 +259,7 @@ async def run(cfg: Config, plugin: Plugin, *, base: str, brief: str | None, max_
         allowed: tuple[str, ...] = ()
         seen: dict[str, int] = {}  # tool name + result -> the step that first returned it
         failures: dict[str, int] = {}  # tool name -> errors in a row
+        unrecorded: dict[str, int] = {}  # tool name -> calls since a result was last recorded
         for step in range(max_steps + 2):
             ctx.step = step
             closing = step >= max_steps
@@ -284,6 +332,10 @@ async def run(cfg: Config, plugin: Plugin, *, base: str, brief: str | None, max_
                         content += "\n\n" + FAILING.format(tool=name, count=failures[name])
                 else:
                     failures[name] = 0
+                note = stuck_note(unrecorded, name)
+                if note:
+                    content += "\n\n" + note
+                    record({"step": step, "stuck_on": name, "calls": unrecorded[name]})
                 key = f"{name}\n{content}"
                 if key in seen and seen[key] != step:  # same answer as before: the model is going in circles
                     content += "\n\n" + REPEATED.format(tool=name, step=seen[key])
@@ -303,6 +355,13 @@ async def run(cfg: Config, plugin: Plugin, *, base: str, brief: str | None, max_
         if not ctx.final and ctx.ledger:  # keep what was planned and recorded
             ctx.final = reports.from_ledger(ctx.ledger, f"No summary: {failure}. The results below were "
                                                         "recorded during the run, before it ended.")
+        reviewed = None
+        if ctx.final and not failure:
+            reviewed = await review(ctx, f"{base_url}/chat/completions", headers, timeout,
+                                    {"temperature": 0, "max_tokens": max_tokens, **extra, "model": model})
+            record({"review": reviewed})
+            if reviewed.get("downgraded"):
+                print(f"Review: moved {', '.join(reviewed['downgraded'])} from passed to could not test", flush=True)
         checks = await run_checks(ctx, plugin)
         await plugin.on_run_end(ctx)
         log.close()
@@ -311,7 +370,7 @@ async def run(cfg: Config, plugin: Plugin, *, base: str, brief: str | None, max_
         (out / "meta.json").write_text(json.dumps({
             "model": model, "commit": commit, "base": base, "ha_version": ha_version, "domain": cfg.domain,
             "steps": step + 1, "max_steps": max_steps, "vision": vision, "container_tz": ctx.state.get("container_tz"),
-            "request": extra,
+            "request": extra, "review": reviewed,
         }, indent=2))
         if ctx.final:
             reports.check_evidence(ctx.final, reports.screenshots(out, reports.load_transcript(out)))
