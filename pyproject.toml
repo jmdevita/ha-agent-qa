@@ -1,6 +1,6 @@
 [project]
 name = "ha-agent-qa"
-version = "0.1.7"
+version = "0.1.8"
 description = "Shared end-to-end and AI agent QA core for Home Assistant custom integrations"
 readme = "README.md"
 requires-python = ">=3.12"
